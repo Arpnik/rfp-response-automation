@@ -1,0 +1,46 @@
+"""FastAPI app factory and startup (design §4.1, §10.5)."""
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from ai_workflows.observability import events
+from ai_workflows.persistence.db import init_db
+from backend.app.poller import poller
+from backend.app.realtime.hub import hub
+from backend.app.routes import imports, inbox, rfps, settings, shippers, steps
+from backend.app.services import runtime
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    hub.bind(asyncio.get_running_loop())
+    events.subscribe(hub.publish)
+    runtime.runner()  # build the graph and the PostgreSQL checkpointer once
+    poller.start()
+    yield
+    poller.stop()
+    events.unsubscribe(hub.publish)
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="RFP Response Automation", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+    for r in (imports.router, inbox.router, settings.router, settings.config_router, rfps.router, shippers.router,
+              steps.router):
+        app.include_router(r)
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"ok": True, "poller": poller.state, "poller_error": poller.last_error, "last_poll": poller.last_poll}
+
+    return app
+
+
+app = create_app()

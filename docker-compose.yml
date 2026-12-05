@@ -1,0 +1,33 @@
+# Langfuse runs on Langfuse Cloud (see .env), so it is not part of this file.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: rfp
+      POSTGRES_PASSWORD: rfp
+      POSTGRES_DB: rfp
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rfp"]
+      interval: 5s
+      retries: 10
+
+  backend:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://rfp:rfp@db:5432/rfp
+    ports: ["8000:8000"]
+    volumes: [./storage:/app/storage, ./data:/app/data]
+    depends_on: { db: { condition: service_healthy } }
+
+  frontend:
+    build: { context: ./frontend }
+    environment:
+      VITE_API_URL: http://localhost:8000
+    ports: ["5173:5173"]
+    depends_on: [backend]
+
+volumes:
+  pgdata:

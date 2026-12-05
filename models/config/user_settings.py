@@ -1,0 +1,23 @@
+"""User settings edited in the UI and stored in the user_setting table (design §3)."""
+
+from pydantic import BaseModel, Field
+
+from models.domain.enums import RoutePriority
+
+ROUTE_PRIORITY_KEY = "route_priority"
+MAX_LEGS_KEY = "route_max_legs"
+
+DEFAULT_ROUTE_PRIORITY = RoutePriority.FEWEST_LEGS_THEN_TRANSIT
+DEFAULT_MAX_LEGS = 2  # A2; editable in the UI
+
+
+class RoutingSettings(BaseModel):
+    priority: RoutePriority = DEFAULT_ROUTE_PRIORITY
+    max_legs: int = Field(default=DEFAULT_MAX_LEGS, ge=1, le=4)
+
+
+ROUTE_PRIORITY_LABELS: dict[RoutePriority, str] = {
+    RoutePriority.FEWEST_LEGS_THEN_TRANSIT: "Fewest legs, then shortest total transit time",
+    RoutePriority.TRANSIT_THEN_FEWEST_LEGS: "Shortest total transit time, then fewest legs",
+    RoutePriority.LOWEST_COST: "Lowest cost (disabled until cost data is imported)",
+}

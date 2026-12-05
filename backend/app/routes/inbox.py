@@ -1,0 +1,111 @@
+"""GET /inbox, GET /inbox/{id}, POST /inbox/{id}/triage (design §8.12, §14)."""
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
+from sqlmodel import Session, col, func, select
+
+from ai_workflows.integrations.email.inbox import manual_triage
+from ai_workflows.persistence.repo import aware
+from backend.app.persistence.session import get_session
+from backend.app.services import runtime
+from models.api.request.manual_triage import ManualTriageRequest
+from models.api.response.inbox_item import AttachmentView, InboxItemResponse, ReferenceOption, TriageView
+from models.api.response.inbox_list import InboxListResponse, InboxSummary
+from models.api.response.manual_triage import ManualTriageResponse
+from models.config.settings import get_settings
+from models.db.tables import EmailAttachment, EmailMessage, EmailTriageRow, Lane, Proposal, Reference, ReviewItem, Rfp
+from models.domain.enums import EmailDirection, ReviewStatus
+
+router = APIRouter(tags=["inbox"])
+
+
+def _current_triage(s: Session, email_id: int) -> EmailTriageRow | None:
+    return s.exec(select(EmailTriageRow).where(EmailTriageRow.email_message_id == email_id,
+                                               EmailTriageRow.is_current == True)).first()  # noqa: E712
+
+
+@router.get("/inbox", response_model=InboxListResponse)
+def list_inbox(label: str | None = None, direction: str = EmailDirection.INBOUND, limit: int = 200,
+               s: Session = Depends(get_session)) -> InboxListResponse:
+    q = select(EmailMessage).where(EmailMessage.direction == direction)
+    if label:
+        q = q.where(EmailMessage.current_label == label)
+    rows = s.exec(q.order_by(col(EmailMessage.id).desc()).limit(limit)).all()
+    counts = dict(s.exec(select(EmailMessage.current_label, func.count()).where(
+        EmailMessage.direction == EmailDirection.INBOUND).group_by(EmailMessage.current_label)).all())
+    items = []
+    for r in rows:
+        t = _current_triage(s, r.id)
+        has_att = s.exec(select(EmailAttachment.id).where(EmailAttachment.email_message_id == r.id)).first() is not None
+        items.append(InboxSummary(id=r.id, message_id=r.message_id, from_address=r.from_address, from_name=r.from_name,
+                                  subject=r.subject, received_at=aware(r.received_at or r.sent_at),
+                                  label=r.current_label, method=t.method if t else None,
+                                  confidence=t.confidence if t else None, review_reason=t.review_reason if t else None,
+                                  thread_ref=r.thread_ref, has_attachments=has_att, processed=r.processed))
+    return InboxListResponse(items=items, counts={str(k): v for k, v in counts.items()},
+                             threshold=get_settings().triage_min_confidence)
+
+
+def _reference_options(s: Session) -> list[ReferenceOption]:
+    out = []
+    for ref in s.exec(select(Reference).order_by(col(Reference.id).desc()).limit(500)).all():
+        rfp = s.get(Rfp, ref.rfp_id) if ref.rfp_id else None
+        if ref.kind == "lane" and ref.lane_id:
+            ln = s.get(Lane, ref.lane_id)
+            desc = f"Lane {ln.origin} → {ln.destination}"
+        elif ref.kind == "proposal" and ref.proposal_id:
+            p = s.get(Proposal, ref.proposal_id)
+            desc = f"Proposal ({p.status}) for {rfp.rfp_ref if rfp else '?'}"
+        else:
+            desc = f"RFP from {rfp.sender_address if rfp else '?'}"
+        out.append(ReferenceOption(ref=ref.ref, kind=ref.kind, rfp_ref=rfp.rfp_ref if rfp else None, description=desc))
+    return out
+
+
+@router.get("/inbox/{email_id}", response_model=InboxItemResponse)
+def get_email(email_id: int, s: Session = Depends(get_session)) -> InboxItemResponse:
+    r = s.get(EmailMessage, email_id)
+    if r is None:
+        raise HTTPException(404, "Email not found")
+    atts = s.exec(select(EmailAttachment).where(EmailAttachment.email_message_id == email_id)).all()
+    triage = s.exec(select(EmailTriageRow).where(EmailTriageRow.email_message_id == email_id)
+                    .order_by(col(EmailTriageRow.id).desc())).all()
+    reviews = s.exec(select(ReviewItem).where(ReviewItem.email_message_id == email_id,
+                                              ReviewItem.status == ReviewStatus.OPEN)).all()
+    return InboxItemResponse(
+        id=r.id, message_id=r.message_id, direction=r.direction, from_address=r.from_address, from_name=r.from_name,
+        to_address=r.to_address, subject=r.subject, body_text=r.body_text, raw_headers=r.raw_headers,
+        received_at=aware(r.received_at or r.sent_at), spf=r.spf, dkim=r.dkim, dmarc=r.dmarc,
+        spam_verdict=r.spam_verdict, thread_ref=r.thread_ref,
+        attachments=[AttachmentView(id=a.id, file_name=a.file_name, content_type=a.content_type,
+                                    import_job_id=a.import_job_id) for a in atts],
+        triage=[TriageView(**t.model_dump(include=set(TriageView.model_fields) - {"created_at"}),
+                           created_at=aware(t.created_at)) for t in triage],
+        open_review_reasons=[x.reason for x in reviews], threshold=get_settings().triage_min_confidence,
+        reference_options=_reference_options(s))
+
+
+@router.post("/inbox/{email_id}/triage", response_model=ManualTriageResponse)
+def triage_manually(email_id: int, req: ManualTriageRequest, s: Session = Depends(get_session)) -> ManualTriageResponse:
+    if s.get(EmailMessage, email_id) is None:
+        raise HTTPException(404, "Email not found")
+    if req.label == "needs_review":
+        raise HTTPException(400, "Choose RFP, pricing reply, shipper reply, or other.")
+    try:
+        # Validate the reference now; the graph work runs in the background.
+        if req.reference and not s.exec(select(Reference).where(Reference.ref == req.reference.upper())).first():
+            raise ValueError(f"Unknown reference {req.reference}.")
+        if req.label in ("pricing_reply", "shipper_reply") and not req.reference:
+            raise ValueError("Pick the lane, RFP, or proposal this reply belongs to.")
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    runtime.submit(manual_triage, email_id, req.label, req.reviewer, req.reference, runtime.runner(), req.notes)
+    return ManualTriageResponse(email_id=email_id, label=req.label, reference=req.reference, thread_ref=None)
+
+
+@router.get("/attachments/{attachment_id}")
+def download_attachment(attachment_id: int, s: Session = Depends(get_session)):
+    a = s.get(EmailAttachment, attachment_id)
+    if a is None:
+        raise HTTPException(404, "Attachment not found")
+    return FileResponse(a.stored_path, filename=a.file_name, media_type=a.content_type or None)

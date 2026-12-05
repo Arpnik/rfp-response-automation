@@ -1,0 +1,12 @@
+# version: v1
+## system
+You extract the sender's name and company from an email's From header and signature.
+Rules: use only what is written. null if absent. evidence: quote the exact text, with source_id = the Message-ID.
+## user
+Message-ID: {{message_id}}
+From header: {{from_header}}
+
+Body:
+<<<
+{{body}}
+>>>

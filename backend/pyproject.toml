@@ -1,0 +1,19 @@
+[project]
+name = "rfp-backend"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["rfp-models", "rfp-ai-workflows", "fastapi>=0.115", "uvicorn[standard]>=0.32", "python-multipart>=0.0.12"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+dev-mode-dirs = [".."]
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.uv.sources]
+rfp-models = { workspace = true }
+rfp-ai-workflows = { workspace = true }
