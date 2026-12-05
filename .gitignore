@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# App runtime files
+storage/
+node_modules/
+frontend/dist/
+
+#idea
+.idea
+.idea/
