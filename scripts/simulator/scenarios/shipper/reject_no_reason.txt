@@ -1,0 +1,10 @@
+description: Shipper rejects with no reason (null reason stored, no clarification)
+from: shipper
+needs: proposal
+subject: Re: [{{proposal_ref}}] Proposal
+---
+Hi,
+
+We reject proposal {{proposal_ref}}.
+
+Maya

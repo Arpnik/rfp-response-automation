@@ -1,0 +1,11 @@
+description: Shipper rejects with a reason (rejection path, reason stored)
+from: shipper
+needs: proposal
+subject: Re: [{{proposal_ref}}] Proposal
+---
+Hi,
+
+We have to reject proposal {{proposal_ref}} because another carrier offered a lower rate on our main lanes.
+
+Regards,
+Maya

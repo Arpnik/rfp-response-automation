@@ -1,0 +1,12 @@
+description: Pricing reply with no reference at all (needs_review)
+from: pricing
+needs: rfp
+subject: Rates as requested
+---
+Hello,
+
+Here are the rates you asked for this morning:
+
+{{lane_prices_no_ref}}
+
+Pricing Desk

@@ -1,0 +1,10 @@
+description: Marketing address asks about the app's quote and quotes its proposal reference (sender mismatch D10, needs_review)
+from: other
+needs: proposal
+subject: Question about {{proposal_ref}}
+---
+Hi,
+
+We saw your proposal {{proposal_ref}}. We accept these rates - can you confirm the price per ton and send the invoice?
+
+Thanks

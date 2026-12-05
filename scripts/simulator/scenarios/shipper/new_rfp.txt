@@ -1,0 +1,13 @@
+description: New RFP from the test shipper with the standard lane sheet
+from: shipper
+needs: none
+subject: RFQ: air freight lanes Q1
+attachment: rfp_sample rows=1-5
+---
+Hi,
+
+Please quote the attached lanes. Requirements are in the last column.
+
+Thanks,
+Maya Chen
+Acme Shipping

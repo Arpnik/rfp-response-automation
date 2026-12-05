@@ -1,0 +1,15 @@
+description: Pricing reply quoting every lane reference (normal match)
+from: pricing
+needs: rfp
+subject: Re: [{{rfp_ref}}] Pricing request
+---
+Hi team,
+
+Rates for {{rfp_ref}} below, all-in per ton:
+
+{{lane_prices}}
+
+Valid for 30 days.
+
+Regards,
+Pricing Desk

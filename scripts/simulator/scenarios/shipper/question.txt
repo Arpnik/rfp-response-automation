@@ -1,0 +1,11 @@
+description: Shipper asks a question about the proposal (answer path)
+from: shipper
+needs: proposal
+subject: Re: [{{proposal_ref}}] Proposal
+---
+Hi,
+
+A question on {{proposal_ref}} before we decide: are the quoted rates valid for shipments booked next month, and is fuel surcharge included?
+
+Thanks,
+Maya

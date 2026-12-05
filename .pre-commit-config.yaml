@@ -1,0 +1,55 @@
+# Lint and format staged files before every commit; CI runs the same hooks on all files.
+#   uv run pre-commit install          # once per clone
+#   uv run pre-commit run --all-files  # by hand
+default_install_hook_types: [pre-commit]
+exclude: ^(data/|storage/|frontend/package-lock\.json$|uv\.lock$)
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+        exclude: ^frontend/tsconfig.*\.json$  # tsconfig allows comments
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: detect-private-key
+
+  # Python: models/, ai_workflows/, backend/, scripts/
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (Python types)
+        entry: uv run mypy models ai_workflows backend scripts
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      # Frontend: React + TypeScript
+      - id: prettier
+        name: prettier (frontend)
+        entry: scripts/hooks/frontend.sh prettier
+        language: system
+        files: ^frontend/.*\.(ts|tsx|js|json|css|html|md)$
+      - id: eslint
+        name: eslint (frontend)
+        entry: scripts/hooks/frontend.sh eslint
+        language: system
+        files: ^frontend/.*\.(ts|tsx|js)$
+      - id: tsc
+        name: tsc (frontend types)
+        entry: scripts/hooks/frontend.sh typecheck
+        language: system
+        files: ^frontend/.*\.(ts|tsx)$
+        pass_filenames: false

@@ -1,0 +1,11 @@
+description: Marketing email ('other', shown to a human, never answered)
+from: other
+needs: none
+subject: 20% off freight software this week only
+---
+Hi there,
+
+Upgrade your logistics stack with our new freight visibility platform. Book a demo this week and save 20%.
+
+Unsubscribe at any time.
+Deals Weekly

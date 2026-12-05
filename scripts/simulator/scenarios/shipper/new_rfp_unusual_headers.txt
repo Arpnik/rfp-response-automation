@@ -1,0 +1,13 @@
+description: New RFP as a spreadsheet with unusual headers (column mapping and mapping review)
+from: shipper
+needs: none
+subject: 2027 airfreight tender - please quote
+attachment: rfp_unusual_headers rows=6-12
+---
+Hello,
+
+Attached is our 2027 tender. Please send rates per ton.
+
+Best,
+Maya Chen
+Acme Shipping

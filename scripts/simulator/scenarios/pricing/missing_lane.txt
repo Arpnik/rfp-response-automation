@@ -1,0 +1,12 @@
+description: Pricing reply that leaves one lane out (follow-up loop)
+from: pricing
+needs: rfp
+subject: Re: [{{rfp_ref}}] Pricing request
+---
+Hi,
+
+Partial rates for {{rfp_ref}}; we're still working on {{missing_lane_ref}}.
+
+{{lane_prices_missing_last}}
+
+Pricing Desk

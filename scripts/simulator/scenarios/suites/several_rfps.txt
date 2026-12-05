@@ -1,0 +1,4 @@
+# Several RFPs at once from different senders; each must get its own thread.
+shipper/new_rfp
+other/new_rfp_unknown_sender
+shipper/new_rfp_unusual_headers

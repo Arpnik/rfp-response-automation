@@ -1,0 +1,12 @@
+description: Pricing reply in USD per kg instead of per ton (unclear price flagged)
+from: pricing
+needs: rfp
+subject: Re: [{{rfp_ref}}] Pricing request
+---
+Hi,
+
+Rates for {{rfp_ref}}, quoted per kilogram this time:
+
+{{lane_prices_per_kg}}
+
+Pricing Desk

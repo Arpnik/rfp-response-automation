@@ -1,0 +1,151 @@
+import { useState } from 'react';
+import { money, serviceLabel } from '../../lib/format';
+import { Badge, Button, inputCls } from '../ui';
+import { Actions, ConfirmButton, EmailEditor, Notes, type CheckpointProps } from './common';
+import { useDecide } from './useDecide';
+
+interface Fact {
+  lane_id: number;
+  lane_reference: string;
+  origin: string;
+  destination: string;
+  tons: number;
+  quoted: boolean;
+  reason_not_served?: string;
+  route?: string | null;
+  transit_days?: number | null;
+  max_transit_days?: number;
+  services_fulfilled?: string[];
+  services_not_fulfilled?: string[];
+  price_per_ton?: number | null;
+  currency?: string | null;
+}
+
+/** CHECKPOINT 2: the quote email goes to the shipper only after this approval (D7). */
+export function QuoteApproval({ cp }: CheckpointProps) {
+  const p = cp.payload as { proposal_ref: string; subject: string; body: string; lanes: Fact[] };
+  const [subject, setSubject] = useState(p.subject);
+  const [body, setBody] = useState(p.body);
+  const [prices, setPrices] = useState<Record<string, string>>({});
+  const [notes, setNotes] = useState('');
+  const decide = useDecide(cp);
+  const changedPrices = Object.fromEntries(
+    Object.entries(prices).filter(([id, v]) => {
+      const f = p.lanes.find((l) => String(l.lane_id) === id);
+      return Number(v) > 0 && Number(v) !== f?.price_per_ton;
+    }),
+  );
+  const priceEdits = Object.keys(changedPrices).length > 0;
+  const textEdited = subject !== p.subject || body !== p.body;
+
+  return (
+    <div className="space-y-3 text-sm">
+      <p>
+        Proposal <b className="font-mono">{p.proposal_ref}</b>. Check each lane's route, services, and price,
+        then the email text. Changing a price redrafts the email so the text matches.
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="text-slate-500">
+            <tr>
+              <th className="py-1">Lane</th>
+              <th>Route</th>
+              <th>Services met / not met</th>
+              <th>Price / ton</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 align-top">
+            {p.lanes.map((l) => (
+              <tr key={l.lane_id} className={l.quoted ? '' : 'text-slate-400'}>
+                <td className="py-1.5 pr-2">
+                  <div className="font-mono">{l.lane_reference}</div>
+                  {l.origin} → {l.destination} · {l.tons} t
+                </td>
+                <td className="pr-2">
+                  {l.quoted ? (
+                    <>
+                      <span className="font-mono">{l.route}</span>
+                      <div>
+                        {l.transit_days} / {l.max_transit_days} days
+                      </div>
+                    </>
+                  ) : (
+                    <Badge>Not served: {l.reason_not_served}</Badge>
+                  )}
+                </td>
+                <td className="space-y-0.5 pr-2">
+                  {l.services_fulfilled?.map((s) => (
+                    <div key={s} className="text-emerald-700">
+                      ✓ {serviceLabel(s)}
+                    </div>
+                  ))}
+                  {l.services_not_fulfilled?.map((s) => (
+                    <div key={s} className="text-red-700">
+                      ✗ {serviceLabel(s)}
+                    </div>
+                  ))}
+                </td>
+                <td>
+                  {l.quoted && (
+                    <input
+                      className={`${inputCls} w-28 py-0.5`}
+                      type="number"
+                      min="0"
+                      placeholder={money(l.price_per_ton, l.currency ?? 'USD')}
+                      value={prices[l.lane_id] ?? l.price_per_ton ?? ''}
+                      onChange={(e) => setPrices((x) => ({ ...x, [l.lane_id]: e.target.value }))}
+                    />
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <EmailEditor subject={subject} body={body} onSubject={setSubject} onBody={setBody} />
+      <Notes value={notes} onChange={setNotes} />
+      <Actions error={decide.error}>
+        {priceEdits ? (
+          <Button
+            variant="primary"
+            busy={decide.isPending}
+            onClick={() =>
+              decide.mutate({
+                status: 'edited',
+                decision: { action: 'redraft', prices: changedPrices },
+                notes,
+              })
+            }
+          >
+            Save prices and redraft
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            busy={decide.isPending}
+            onClick={() =>
+              decide.mutate({
+                status: textEdited ? 'edited' : 'approved',
+                decision: { action: 'approve', ...(textEdited ? { subject, body } : {}) },
+                notes,
+              })
+            }
+          >
+            Approve and send to shipper
+          </Button>
+        )}
+        <Button
+          disabled={priceEdits}
+          onClick={() => decide.mutate({ status: 'edited', decision: { action: 'redraft' }, notes })}
+        >
+          Redraft
+        </Button>
+        <ConfirmButton
+          onConfirm={() => decide.mutate({ status: 'rejected', decision: { action: 'reject' }, notes })}
+        >
+          Reject quote (close RFP)
+        </ConfirmButton>
+      </Actions>
+    </div>
+  );
+}

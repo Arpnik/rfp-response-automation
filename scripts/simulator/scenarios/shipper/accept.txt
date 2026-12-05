@@ -1,0 +1,12 @@
+description: Shipper accepts with the proposal reference and proposes a kickoff time (kickoff path)
+from: shipper
+needs: proposal
+subject: Re: [{{proposal_ref}}] Proposal
+---
+Hi,
+
+We accept proposal {{proposal_ref}} because the routing and transit times fit our plan.
+Could we hold the kickoff on {{kickoff_time}}?
+
+Thanks,
+Maya

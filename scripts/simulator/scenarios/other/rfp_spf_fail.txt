@@ -1,0 +1,15 @@
+description: RFP whose sender fails SPF (warning on the review form; inject only)
+from: other
+address: unknown
+needs: none
+subject: Urgent RFQ - 3 lanes
+attachment: rfp_sample rows=17-19
+spf: fail
+dkim: none
+dmarc: fail
+---
+Hello,
+
+Urgent quote needed for the attached lanes, please reply today.
+
+Procurement

@@ -1,0 +1,118 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { api } from '../../api/client';
+import { useReviewer } from '../../lib/reviewer';
+import { Badge, Button, Field, inputCls } from '../ui';
+import { Actions, ConfirmButton, Notes, type CheckpointProps } from './common';
+
+interface Payload {
+  sender: string;
+  domain: string;
+  name: string | null;
+  company: string | null;
+  suggested_shipper_id: number | null;
+  suggested_shipper_name: string | null;
+  lanes: { origin: string; destination: string; tons: number }[];
+  signals: Record<string, string | null>;
+  warnings: string[];
+}
+
+export function ShipperReview({ cp }: CheckpointProps) {
+  const p = cp.payload as unknown as Payload;
+  const { reviewer } = useReviewer();
+  const qc = useQueryClient();
+  const shippers = useQuery({ queryKey: ['shippers'], queryFn: api.shippers });
+  const [name, setName] = useState(p.name ?? '');
+  const [company, setCompany] = useState(p.company ?? '');
+  const [linkTo, setLinkTo] = useState(p.suggested_shipper_id ? String(p.suggested_shipper_id) : '');
+  const [notes, setNotes] = useState('');
+  const m = useMutation({
+    mutationFn: (action: 'approve' | 'link' | 'block') =>
+      api.shipperDecision(cp.rfp_ref, {
+        action,
+        reviewer,
+        name: name || undefined,
+        company: company || undefined,
+        shipper_id: action === 'link' ? Number(linkTo) : undefined,
+        notes: notes || undefined,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['rfp', cp.rfp_ref] });
+      qc.invalidateQueries({ queryKey: ['shippers'] });
+    },
+  });
+  const active = shippers.data?.items.filter((s) => s.status === 'active') ?? [];
+  return (
+    <div className="space-y-3 text-sm">
+      <p>
+        <b>{p.sender}</b> is not an approved shipper. Nothing is processed or sent until you decide.
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        {Object.entries(p.signals).map(([k, v]) => (
+          <Badge key={k} tone={!v ? 'slate' : v === 'pass' ? 'green' : 'red'}>
+            {k.toUpperCase()}: {v ?? 'n/a'}
+          </Badge>
+        ))}
+      </div>
+      {p.warnings.length > 0 && (
+        <ul className="list-inside list-disc rounded-md bg-red-50 px-3 py-2 text-red-800">
+          {p.warnings.map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+      )}
+      {p.suggested_shipper_name && (
+        <p className="rounded-md bg-blue-50 px-3 py-2 text-blue-900">
+          Same domain as existing shipper <b>{p.suggested_shipper_name}</b> ({p.domain}). You may want to link
+          it.
+        </p>
+      )}
+      <p className="text-slate-600">
+        {p.lanes.length} lane(s):{' '}
+        {p.lanes
+          .slice(0, 6)
+          .map((l) => `${l.origin}→${l.destination}`)
+          .join(', ')}
+        {p.lanes.length > 6 && ' …'}
+      </p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Contact name">
+          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Company">
+          <input className={inputCls} value={company} onChange={(e) => setCompany(e.target.value)} />
+        </Field>
+        <Field label="…or link to existing shipper">
+          <select className={inputCls} value={linkTo} onChange={(e) => setLinkTo(e.target.value)}>
+            <option value="">—</option>
+            {active.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      <Notes value={notes} onChange={setNotes} />
+      <Actions error={m.error}>
+        <Button
+          variant="primary"
+          busy={m.isPending && m.variables === 'approve'}
+          onClick={() => m.mutate('approve')}
+        >
+          Approve as new shipper
+        </Button>
+        <Button
+          disabled={!linkTo}
+          busy={m.isPending && m.variables === 'link'}
+          onClick={() => m.mutate('link')}
+        >
+          Link to selected shipper
+        </Button>
+        <ConfirmButton busy={m.isPending && m.variables === 'block'} onConfirm={() => m.mutate('block')}>
+          Block sender
+        </ConfirmButton>
+      </Actions>
+    </div>
+  );
+}

@@ -1,0 +1,10 @@
+description: Shipper reply with no proposal reference (clarification request needs approval)
+from: shipper
+needs: proposal
+subject: Your quote
+---
+Hi,
+
+Thanks for the quote. We'd like to go ahead with it.
+
+Maya

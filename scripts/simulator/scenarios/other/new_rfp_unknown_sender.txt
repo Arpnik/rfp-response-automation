@@ -1,0 +1,14 @@
+description: New RFP from an unknown sender (shipper discovery and review)
+from: other
+address: unknown
+needs: none
+subject: Request for quotation - air cargo
+attachment: rfp_sample rows=13-16
+---
+Good morning,
+
+We are a new customer looking for air freight rates on the attached lanes.
+
+Kind regards,
+Jordan Patel
+Northwind Traders
