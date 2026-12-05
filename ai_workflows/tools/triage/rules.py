@@ -11,7 +11,9 @@ from models.imports.rows import REQUIRED_FIELDS
 
 SPREADSHEET_EXT = (".csv", ".xlsx", ".xlsm", ".xls")
 
-_RFP_SUBJECT = re.compile(r"\b(rfp|rfq|request for (proposal|quot(e|ation))|tender|freight quote|quote request)\b", re.I)
+_RFP_SUBJECT = re.compile(
+    r"\b(rfp|rfq|request for (proposal|quot(e|ation))|tender|freight quote|quote request)\b", re.I
+)
 _LANE_PAIR = re.compile(r"\b[A-Z]{3}\s*(?:-|–|→|->|to)\s*[A-Z]{3}\b")
 _FREIGHT_TERMS = re.compile(r"\b(tons?|tonnes?|kg|transit|air ?freight|cargo|shipment|lanes?)\b", re.I)
 _QUOTE_ASK = re.compile(r"\b(quote|quotation|pricing|proposal|rates?)\b", re.I)
@@ -32,7 +34,7 @@ def find_lane_table(attachments: list[AttachmentData]) -> tuple[str, str | None]
         if not a.file_name.lower().endswith(SPREADSHEET_EXT):
             continue
         try:
-            sheets = list_sheets(a.content, a.file_name) or [None]
+            sheets: list[str | None] = list(list_sheets(a.content, a.file_name)) or [None]
             for sheet in sheets:
                 data = read_sheet(a.content, a.file_name, sheet)
                 m = match_headers(data.headers, ImportDataset.RFP_LANES)
@@ -57,26 +59,39 @@ def _looks_like_lanes(rows: list[list]) -> bool:
     return airport_cols >= 2
 
 
-def apply_rules(*, message_id: str, subject: str, body: str, attachments: list[AttachmentData],
-                sender_blocked: bool) -> RuleDecision | None:
+def apply_rules(
+    *, message_id: str, subject: str, body: str, attachments: list[AttachmentData], sender_blocked: bool
+) -> RuleDecision | None:
     if sender_blocked:
-        return RuleDecision(EmailLabel.OTHER, "blocked_sender",
-                            "Sender was blocked by a reviewer; logged only and never answered.", [])
+        return RuleDecision(
+            EmailLabel.OTHER, "blocked_sender", "Sender was blocked by a reviewer; logged only and never answered.", []
+        )
     lane_table = find_lane_table(attachments)
     if lane_table:
         file_name, sheet = lane_table
-        return RuleDecision(EmailLabel.RFP, "lane_table_attachment",
-                            f"Attachment '{file_name}'{f' (sheet {sheet})' if sheet else ''} is a lane table "
-                            f"with origin, destination, tonnage, and transit columns.",
-                            [{"source_id": message_id, "quote": file_name, "cell": "attachment"}], file_name)
+        return RuleDecision(
+            EmailLabel.RFP,
+            "lane_table_attachment",
+            f"Attachment '{file_name}'{f' (sheet {sheet})' if sheet else ''} is a lane table "
+            f"with origin, destination, tonnage, and transit columns.",
+            [{"source_id": message_id, "quote": file_name, "cell": "attachment"}],
+            file_name,
+        )
     pairs = _LANE_PAIR.findall(body)
     if _RFP_SUBJECT.search(subject) and (pairs or _FREIGHT_TERMS.search(body)):
         m = _RFP_SUBJECT.search(subject)
-        return RuleDecision(EmailLabel.RFP, "rfp_subject",
-                            f"Subject says '{m.group(0)}' and the body describes freight lanes.",
-                            [{"source_id": message_id, "quote": m.group(0), "cell": "subject"}])
+        assert m is not None  # checked by the caller's condition
+        return RuleDecision(
+            EmailLabel.RFP,
+            "rfp_subject",
+            f"Subject says '{m.group(0)}' and the body describes freight lanes.",
+            [{"source_id": message_id, "quote": m.group(0), "cell": "subject"}],
+        )
     if len(pairs) >= 2 and _FREIGHT_TERMS.search(body) and _QUOTE_ASK.search(body):
-        return RuleDecision(EmailLabel.RFP, "rfp_body",
-                            f"Body lists {len(pairs)} airport pairs and asks for a quote.",
-                            [{"source_id": message_id, "quote": p, "cell": "body"} for p in pairs[:5]])
+        return RuleDecision(
+            EmailLabel.RFP,
+            "rfp_body",
+            f"Body lists {len(pairs)} airport pairs and asks for a quote.",
+            [{"source_id": message_id, "quote": p, "cell": "body"} for p in pairs[:5]],
+        )
     return None

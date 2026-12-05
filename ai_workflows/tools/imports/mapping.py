@@ -6,28 +6,127 @@ from dataclasses import dataclass, field
 from models.domain.enums import ImportDataset, MappingMethod
 from models.imports.rows import CANONICAL_FIELDS, REQUIRED_FIELDS
 
-_FILLER = {"the", "of", "in", "a", "an", "to", "airport", "airports", "code", "iata", "days", "day", "d", "per",
-           "no", "number", "num", "#", "usd", "amount", "value"}
+_FILLER = {
+    "the",
+    "of",
+    "in",
+    "a",
+    "an",
+    "to",
+    "airport",
+    "airports",
+    "code",
+    "iata",
+    "days",
+    "day",
+    "d",
+    "per",
+    "no",
+    "number",
+    "num",
+    "#",
+    "usd",
+    "amount",
+    "value",
+}
 
 ALIASES: dict[str, set[str]] = {
-    "origin": {"origin", "from", "orig", "origin station", "departure", "dep", "pol", "source", "origin city",
-               "from station", "load point"},
-    "destination": {"destination", "to", "dest", "destination station", "arrival", "arr", "pod", "to station",
-                    "destination city", "discharge point"},
-    "tons": {"tons", "tons freight", "tonnes", "tonnage", "weight", "weight tons", "metric tons", "volume tons",
-             "freight tons", "volume", "tons shipped", "weight tonnes", "chargeable weight"},
-    "max_transit_days": {"maximum transit time", "max transit time", "max transit", "transit time max",
-                         "maximum transit", "max tt", "sla", "transit sla", "max lead time", "lead time",
-                         "maximum days", "max days", "transit limit", "required transit time"},
-    "requirements_text": {"shipper email special requirements", "special requirements", "requirements",
-                          "special handling", "notes", "comments", "remarks", "shipper email", "email",
-                          "requirements text", "special instructions", "instructions", "handling requirements"},
+    "origin": {
+        "origin",
+        "from",
+        "orig",
+        "origin station",
+        "departure",
+        "dep",
+        "pol",
+        "source",
+        "origin city",
+        "from station",
+        "load point",
+    },
+    "destination": {
+        "destination",
+        "to",
+        "dest",
+        "destination station",
+        "arrival",
+        "arr",
+        "pod",
+        "to station",
+        "destination city",
+        "discharge point",
+    },
+    "tons": {
+        "tons",
+        "tons freight",
+        "tonnes",
+        "tonnage",
+        "weight",
+        "weight tons",
+        "metric tons",
+        "volume tons",
+        "freight tons",
+        "volume",
+        "tons shipped",
+        "weight tonnes",
+        "chargeable weight",
+    },
+    "max_transit_days": {
+        "maximum transit time",
+        "max transit time",
+        "max transit",
+        "transit time max",
+        "maximum transit",
+        "max tt",
+        "sla",
+        "transit sla",
+        "max lead time",
+        "lead time",
+        "maximum days",
+        "max days",
+        "transit limit",
+        "required transit time",
+    },
+    "requirements_text": {
+        "shipper email special requirements",
+        "special requirements",
+        "requirements",
+        "special handling",
+        "notes",
+        "comments",
+        "remarks",
+        "shipper email",
+        "email",
+        "requirements text",
+        "special instructions",
+        "instructions",
+        "handling requirements",
+    },
     "transit_days": {"transit time", "transit", "tt", "duration", "flight time", "transit duration"},
-    "services": {"available special requirements", "special requirements", "services", "available services",
-                 "capabilities", "special services", "handling capabilities", "available handling"},
+    "services": {
+        "available special requirements",
+        "special requirements",
+        "services",
+        "available services",
+        "capabilities",
+        "special services",
+        "handling capabilities",
+        "available handling",
+    },
     "lane_reference": {"lane reference", "lane ref", "reference", "ref", "lane", "lane id", "lane code"},
-    "price_per_ton": {"price per ton", "price ton", "rate", "rate per ton", "price", "usd ton", "rate ton",
-                      "all in rate", "all in price", "price per tonne", "rate per tonne"},
+    "price_per_ton": {
+        "price per ton",
+        "price ton",
+        "rate",
+        "rate per ton",
+        "price",
+        "usd ton",
+        "rate ton",
+        "all in rate",
+        "all in price",
+        "price per tonne",
+        "rate per tonne",
+    },
     "currency": {"currency", "ccy", "cur"},
 }
 
@@ -78,8 +177,9 @@ def match_headers(headers: list[str], dataset: ImportDataset) -> HeaderMatch:
     return result
 
 
-def mapping_problems(mapping: dict[str, str | None], confidence: dict[str, float], threshold: float,
-                     dataset: ImportDataset) -> list[str]:
+def mapping_problems(
+    mapping: dict[str, str | None], confidence: dict[str, float], threshold: float, dataset: ImportDataset
+) -> list[str]:
     """Design §6.2 step 4: confident, no field mapped twice, required fields present."""
     problems: list[str] = []
     used: dict[str, str] = {}
@@ -90,7 +190,9 @@ def mapping_problems(mapping: dict[str, str | None], confidence: dict[str, float
             problems.append(f"'{fld}' is mapped from both '{used[fld]}' and '{header}'.")
         used[fld] = header
         if confidence.get(header, 0.0) < threshold:
-            problems.append(f"'{header}' → '{fld}' has confidence {confidence.get(header, 0):.2f}, below {threshold:.2f}.")
+            problems.append(
+                f"'{header}' → '{fld}' has confidence {confidence.get(header, 0):.2f}, below {threshold:.2f}."
+            )
     for req in REQUIRED_FIELDS[dataset]:
         if req not in used:
             problems.append(f"Required field '{req}' has no column.")

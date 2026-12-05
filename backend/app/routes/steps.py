@@ -13,8 +13,14 @@ router = APIRouter(tags=["steps"])
 
 
 @router.get("/steps", response_model=AgentStepListResponse)
-def all_steps(thread_ref: str | None = None, lane_ref: str | None = None, node: str | None = None,
-              status: str | None = None, limit: int = 300, s: Session = Depends(get_session)) -> AgentStepListResponse:
+def all_steps(
+    thread_ref: str | None = None,
+    lane_ref: str | None = None,
+    node: str | None = None,
+    status: str | None = None,
+    limit: int = 300,
+    s: Session = Depends(get_session),
+) -> AgentStepListResponse:
     q = select(AgentStepRow)
     if thread_ref:
         q = q.where(AgentStepRow.thread_ref == thread_ref)

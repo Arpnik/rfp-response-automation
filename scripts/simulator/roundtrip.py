@@ -1,6 +1,6 @@
-"""Gmail round-trip check (build plan step 1).
+"""Email round-trip check (build plan step 1), for whichever provider EMAIL_PROVIDER selects.
 
-    uv run python -m ai_workflows.simulator.roundtrip
+    uv run python -m scripts.simulator.roundtrip
 
 1. The app account sends a test pricing request to the pricing account, with a reference code.
 2. The pricing account finds it (INBOX or Spam) and replies, keeping the reference.
@@ -11,23 +11,23 @@ import secrets
 import sys
 import time
 
-from ai_workflows.integrations.email import gmail_config as cfg
-from ai_workflows.integrations.email.client import GmailSender
-from ai_workflows.integrations.email.reader import GmailReader
+from ai_workflows.integrations.email import config as cfg
+from ai_workflows.integrations.email.client import SmtpSender
+from ai_workflows.integrations.email.reader import ImapReader
 from models.config.settings import get_settings
 from models.domain.email import OutboundEmail
 
 WAIT_SECONDS = 120
 
 
-def _wait_for(reader: GmailReader, predicate, label: str):
+def _wait_for(reader: ImapReader, predicate, label: str):
     deadline = time.time() + WAIT_SECONDS
     while time.time() < deadline:
         for m in reader.fetch_new(since_days=1):
             if predicate(m):
                 print(f"  found in {m.folder}: {m.subject!r} from {m.from_address}")
-                if m.folder == cfg.SPAM_FOLDER:
-                    print("  WARNING: it landed in Spam. Open it in Gmail and click 'Not spam'.")
+                if m.spam_verdict == "spam":
+                    print(f"  WARNING: it landed in the spam folder ({m.folder}). Open webmail and mark it 'Not spam'.")
                 return m
         print(f"  waiting for {label}...")
         time.sleep(10)
@@ -36,23 +36,35 @@ def _wait_for(reader: GmailReader, predicate, label: str):
 
 def main() -> int:
     s = get_settings()
-    missing = [k for k in ("app_email", "app_email_password", "pricing_email", "pricing_email_password")
-               if not getattr(s, k)]
+    missing = [
+        k for k in ("app_email", "app_email_password", "pricing_email", "pricing_email_password") if not getattr(s, k)
+    ]
     if missing:
         print("Missing in .env: " + ", ".join(k.upper() for k in missing))
         return 2
 
+    try:
+        srv = cfg.mail_server()
+    except cfg.EmailConfigError as e:
+        print(e)
+        return 2
+    print(f"Provider: {srv.name} (SMTP {srv.smtp_host}:{srv.smtp_port} {srv.smtp_security}, IMAP {srv.imap_host})")
+
     ref = f"RFP-TEST-{secrets.token_hex(2).upper()}-L01"
-    app_send = GmailSender(s.app_email, s.app_email_password, "RFP Response Team")
-    pricing_send = GmailSender(s.pricing_email, s.pricing_email_password, "Pricing Team")
-    folders = (cfg.INBOX_FOLDER, cfg.SPAM_FOLDER)
-    pricing_read = GmailReader(s.pricing_email, s.pricing_email_password, folders)
-    app_read = GmailReader(s.app_email, s.app_email_password, folders)
+    app_send = SmtpSender(s.app_email, s.app_email_password, "RFP Response Team", srv)
+    pricing_send = SmtpSender(s.pricing_email, s.pricing_email_password, "Pricing Team", srv)
+    pricing_read = ImapReader(s.pricing_email, s.pricing_email_password, include_spam=True, server=srv)
+    app_read = ImapReader(s.app_email, s.app_email_password, include_spam=True, server=srv)
 
     print(f"1. App -> Pricing, reference {ref}")
-    out_id, _ = app_send.send(OutboundEmail(
-        to=s.pricing_email, subject=f"[{ref}] Round-trip test: pricing request",
-        body=f"Please reply to this test.\n\nReference: {ref}", reference_headers={cfg.REFERENCE_HEADER: ref}))
+    out_id, _ = app_send.send(
+        OutboundEmail(
+            to=s.pricing_email,
+            subject=f"[{ref}] Round-trip test: pricing request",
+            body=f"Please reply to this test.\n\nReference: {ref}",
+            reference_headers={cfg.REFERENCE_HEADER: ref},
+        )
+    )
     print(f"  sent Message-ID {out_id}")
 
     print("2. Pricing reads and replies")
@@ -60,9 +72,15 @@ def main() -> int:
     if not req:
         print("FAILED: pricing account never received the request.")
         return 1
-    reply_id, _ = pricing_send.send(OutboundEmail(
-        to=s.app_email, subject=f"Re: {req.subject}", body=f"Price: 1234 USD per ton.\n\nReference: {ref}",
-        in_reply_to=out_id, references=[out_id]))
+    reply_id, _ = pricing_send.send(
+        OutboundEmail(
+            to=s.app_email,
+            subject=f"Re: {req.subject}",
+            body=f"Price: 1234 USD per ton.\n\nReference: {ref}",
+            in_reply_to=out_id,
+            references=[out_id],
+        )
+    )
 
     print("3. App reads the reply")
     reply = _wait_for(app_read, lambda m: m.message_id == reply_id, "pricing reply")

@@ -26,8 +26,9 @@ def _num(v: Any) -> Any:
     return v
 
 
-def validate_rows(headers: list[str], rows: list[list[Any]], mapping: dict[str, str | None],
-                  dataset: ImportDataset) -> tuple[list[dict[str, Any]], list[ValidationIssue]]:
+def validate_rows(
+    headers: list[str], rows: list[list[Any]], mapping: dict[str, str | None], dataset: ImportDataset
+) -> tuple[list[dict[str, Any]], list[ValidationIssue]]:
     model = ROW_MODELS[dataset]
     index = {fld: headers.index(h) for h, fld in mapping.items() if fld is not None and h in headers}
     valid: list[dict[str, Any]] = []
@@ -41,8 +42,14 @@ def validate_rows(headers: list[str], rows: list[list[Any]], mapping: dict[str, 
         if dataset == ImportDataset.TRANSIT_TABLE:
             services, unknown = parse_service_list(data.get("services"))
             if unknown:
-                issues.append(ValidationIssue(source_row=source_row, field="services", value=", ".join(unknown),
-                                              reason="Service not in the fixed list"))
+                issues.append(
+                    ValidationIssue(
+                        source_row=source_row,
+                        field="services",
+                        value=", ".join(unknown),
+                        reason="Service not in the fixed list",
+                    )
+                )
                 continue
             data["services"] = services
         for k in ("tons", "max_transit_days", "transit_days", "price_per_ton"):
@@ -53,12 +60,17 @@ def validate_rows(headers: list[str], rows: list[list[Any]], mapping: dict[str, 
         if dataset == ImportDataset.PRICING_REPLY and not data.get("currency"):
             data["currency"] = "USD"
         try:
-            obj = model.model_validate(data)
+            obj = model.model_validate(data)  # type: ignore[attr-defined]
             valid.append(obj.model_dump(mode="json"))
         except ValidationError as e:
             for err in e.errors():
-                fld = str(err["loc"][0]) if err["loc"] else None
-                issues.append(ValidationIssue(source_row=source_row, field=fld,
-                                              value=None if fld is None else str(data.get(fld)),
-                                              reason=err["msg"]))
+                bad = str(err["loc"][0]) if err["loc"] else None
+                issues.append(
+                    ValidationIssue(
+                        source_row=source_row,
+                        field=bad,
+                        value=None if bad is None else str(data.get(bad)),
+                        reason=err["msg"],
+                    )
+                )
     return valid, issues

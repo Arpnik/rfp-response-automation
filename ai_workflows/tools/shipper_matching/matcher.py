@@ -4,9 +4,23 @@ from dataclasses import dataclass, field
 
 from models.domain.enums import ShipperStatus
 
-# Free mail domains never produce a "known domain" suggestion: two Gmail users aren't the same company.
-FREE_MAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com", "live.com",
-             "aol.com", "proton.me", "protonmail.com"}
+# Free mail domains never produce a "known domain" suggestion: two Yahoo or Gmail users aren't the same company.
+FREE_MAIL = {
+    "gmail.com",
+    "googlemail.com",
+    "outlook.com",
+    "hotmail.com",
+    "yahoo.com",
+    "ymail.com",
+    "rocketmail.com",
+    "yahoo.co.uk",
+    "yahoo.ca",
+    "icloud.com",
+    "live.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+}
 
 
 @dataclass
@@ -44,10 +58,13 @@ def match_sender(sender: str, directory: Directory) -> SenderMatch:
         return SenderMatch("pending", f"{sender} is known but not approved yet ('{name}', {status}).", sid)
     domain = sender.split("@")[-1]
     if domain not in FREE_MAIL:
-        for addr, (source, status, sid, name) in directory.items():
+        for addr, (_source, status, sid, name) in directory.items():
             if addr.endswith("@" + domain) and status == ShipperStatus.ACTIVE:
-                return SenderMatch("domain_suggestion",
-                                   f"New address on the known domain {domain} of '{name}'. Suggestion only; a "
-                                   f"human must confirm before the address is added (A21).",
-                                   suggested_shipper_id=sid, suggested_shipper_name=name)
+                return SenderMatch(
+                    "domain_suggestion",
+                    f"New address on the known domain {domain} of '{name}'. Suggestion only; a "
+                    f"human must confirm before the address is added (A21).",
+                    suggested_shipper_id=sid,
+                    suggested_shipper_name=name,
+                )
     return SenderMatch("unknown", f"{sender} matches no shipper; created a pending shipper for review.")

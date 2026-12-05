@@ -60,8 +60,9 @@ def evaluate_path(path: list[Flight], lane: LaneRequest) -> Route:
     baseline_requested = [s for s in lane.required_services if s in BASELINE_SERVICES]
     return Route(
         legs=[
-            RouteLeg(origin=f.origin, destination=f.destination, transit_days=f.transit_days,
-                     services=sorted(f.services))
+            RouteLeg(
+                origin=f.origin, destination=f.destination, transit_days=f.transit_days, services=sorted(f.services)
+            )
             for f in path
         ],
         total_transit_days=total,
@@ -82,25 +83,37 @@ def _sort_key(priority: RoutePriority):
 def plan_lane(flights: Iterable[Flight], lane: LaneRequest, settings: RoutingSettings) -> RoutePlan:
     key = _sort_key(settings.priority)
     graph = build_graph(flights)
-    candidates = [evaluate_path(p, lane) for p in enumerate_paths(graph, lane.origin, lane.destination, settings.max_legs)]
+    candidates = [
+        evaluate_path(p, lane) for p in enumerate_paths(graph, lane.origin, lane.destination, settings.max_legs)
+    ]
     candidates.sort(key=key)
     feasible = [r for r in candidates if r.feasible]
     rule = f"{RULE_TEXT[settings.priority]}; at most {settings.max_legs} leg(s); every requested service on every leg"
 
     if feasible:
-        return RoutePlan(lane=lane, candidates=candidates, selected=feasible[0], feasible=True,
-                         rule_applied=rule, priority=settings.priority, max_legs=settings.max_legs)
+        return RoutePlan(
+            lane=lane,
+            candidates=candidates,
+            selected=feasible[0],
+            feasible=True,
+            rule_applied=rule,
+            priority=settings.priority,
+            max_legs=settings.max_legs,
+        )
 
     if not candidates:
-        reason = f"No route from {lane.origin} to {lane.destination} within {settings.max_legs} leg(s) in the transit table."
+        reason = (
+            f"No route from {lane.origin} to {lane.destination} within {settings.max_legs} leg(s) in the transit table."
+        )
     elif not any(r.within_max_transit for r in candidates):
         fastest = min(r.total_transit_days for r in candidates)
-        reason = (f"Every route exceeds the {lane.max_transit_days}-day maximum; "
-                  f"the fastest takes {fastest} days.")
+        reason = f"Every route exceeds the {lane.max_transit_days}-day maximum; the fastest takes {fastest} days."
     else:
         timely = [r for r in candidates if r.within_max_transit]
         missing = sorted({s.value for r in timely for s in r.services_unmet})
-        reason = "No route within the time limit offers every requested service on every leg; missing: " + ", ".join(missing)
+        reason = "No route within the time limit offers every requested service on every leg; missing: " + ", ".join(
+            missing
+        )
 
     # Nearest partial routes: fewest unmet services, then smallest overrun, then the priority order.
     def partial_key(r: Route):
@@ -108,6 +121,14 @@ def plan_lane(flights: Iterable[Flight], lane: LaneRequest, settings: RoutingSet
         return (len(r.services_unmet), overrun, key(r))
 
     nearest = sorted(candidates, key=partial_key)[:3]
-    return RoutePlan(lane=lane, candidates=candidates, selected=None, feasible=False, infeasible_reason=reason,
-                     nearest_partial=nearest, rule_applied=rule, priority=settings.priority,
-                     max_legs=settings.max_legs)
+    return RoutePlan(
+        lane=lane,
+        candidates=candidates,
+        selected=None,
+        feasible=False,
+        infeasible_reason=reason,
+        nearest_partial=nearest,
+        rule_applied=rule,
+        priority=settings.priority,
+        max_legs=settings.max_legs,
+    )

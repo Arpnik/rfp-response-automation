@@ -31,11 +31,16 @@ def test_settings_roundtrip_and_lowest_cost_disabled(client):
     s = client.get("/settings/route-priority").json()
     assert s["priority"] == "fewest_legs_then_transit" and s["max_legs"] == 2
     assert not next(o for o in s["options"] if o["value"] == "lowest_cost")["enabled"]
-    r = client.put("/settings/route-priority", json={"priority": "transit_then_fewest_legs", "max_legs": 3,
-                                                     "changed_by": "alex"}).json()
+    r = client.put(
+        "/settings/route-priority", json={"priority": "transit_then_fewest_legs", "max_legs": 3, "changed_by": "alex"}
+    ).json()
     assert r["priority"] == "transit_then_fewest_legs" and r["max_legs"] == 3 and r["changed_by"] == "alex"
-    assert client.put("/settings/route-priority", json={"priority": "lowest_cost", "max_legs": 2,
-                                                        "changed_by": "alex"}).status_code == 422
+    assert (
+        client.put(
+            "/settings/route-priority", json={"priority": "lowest_cost", "max_legs": 2, "changed_by": "alex"}
+        ).status_code
+        == 422
+    )
 
 
 def test_uploaded_rfp_runs_to_checkpoint_one(client):
@@ -68,8 +73,10 @@ def test_uploaded_rfp_runs_to_checkpoint_one(client):
 
     # A second decision on a decided checkpoint is refused.
     decided = next(c for c in client.get(f"/rfps/{ref}").json()["checkpoints"] if c["type"] == "shipper_review")
-    r = client.post(f"/rfps/{ref}/checkpoints/{decided['id']}/decision",
-                    json={"status": "approved", "reviewer": "x", "decision": {}})
+    r = client.post(
+        f"/rfps/{ref}/checkpoints/{decided['id']}/decision",
+        json={"status": "approved", "reviewer": "x", "decision": {}},
+    )
     assert r.status_code == 409
     shippers = client.get("/shippers").json()["items"]
     assert shippers[0]["status"] == "active" and shippers[0]["addresses"][0]["match_source"] == "approved"

@@ -34,7 +34,7 @@ def _text():
 
 class UserSetting(SQLModel, table=True):
     __tablename__ = "user_setting"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     key: str = Field(index=True)
     value: str
     changed_by: str
@@ -43,7 +43,7 @@ class UserSetting(SQLModel, table=True):
 
 class ImportJob(SQLModel, table=True):
     __tablename__ = "import_job"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     dataset: str  # ImportDataset
     source: str  # ImportSource
     source_ref: str | None = None  # email message_id, or "upload"
@@ -69,7 +69,7 @@ class ImportJob(SQLModel, table=True):
 
 class EmailMessage(SQLModel, table=True):
     __tablename__ = "email_message"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     message_id: str = Field(unique=True, index=True)
     in_reply_to: str | None = None
     references: str | None = None
@@ -96,7 +96,7 @@ class EmailMessage(SQLModel, table=True):
 
 class EmailAttachment(SQLModel, table=True):
     __tablename__ = "email_attachment"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     email_message_id: int = Field(foreign_key="email_message.id", index=True)
     file_name: str
     content_type: str | None = None
@@ -107,7 +107,7 @@ class EmailAttachment(SQLModel, table=True):
 
 class EmailTriageRow(SQLModel, table=True):
     __tablename__ = "email_triage"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     email_message_id: int = Field(foreign_key="email_message.id", index=True)
     label: str  # EmailLabel
     method: str  # TriageMethod
@@ -125,7 +125,7 @@ class EmailTriageRow(SQLModel, table=True):
 
 class ReviewItem(SQLModel, table=True):
     __tablename__ = "review_item"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     email_message_id: int | None = Field(default=None, foreign_key="email_message.id", index=True)
     import_job_id: int | None = Field(default=None, foreign_key="import_job.id")
     reason: str  # ReviewReason
@@ -139,7 +139,7 @@ class ReviewItem(SQLModel, table=True):
 
 class Reference(SQLModel, table=True):
     __tablename__ = "reference"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     ref: str = Field(unique=True, index=True)
     kind: str  # ReferenceKind
     rfp_id: int | None = Field(default=None, foreign_key="rfp.id")
@@ -151,7 +151,7 @@ class Reference(SQLModel, table=True):
 
 class Shipper(SQLModel, table=True):
     __tablename__ = "shipper"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     name: str
     company: str | None = None
     status: str  # ShipperStatus
@@ -162,7 +162,7 @@ class Shipper(SQLModel, table=True):
 
 class ShipperAddress(SQLModel, table=True):
     __tablename__ = "shipper_address"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     shipper_id: int = Field(foreign_key="shipper.id", index=True)
     email: str = Field(unique=True, index=True)
     match_source: str  # AddressMatchSource
@@ -170,7 +170,7 @@ class ShipperAddress(SQLModel, table=True):
 
 class Rfp(SQLModel, table=True):
     __tablename__ = "rfp"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     rfp_ref: str = Field(unique=True, index=True)
     shipper_id: int | None = Field(default=None, foreign_key="shipper.id")
     sender_address: str
@@ -187,10 +187,10 @@ class Rfp(SQLModel, table=True):
 
 class Lane(SQLModel, table=True):
     __tablename__ = "lane"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     rfp_id: int = Field(foreign_key="rfp.id", index=True)
     seq: int
-    lane_ref: str | None = Field(default=None, unique=True, index=True)
+    lane_ref: str = Field(unique=True, index=True)  # generated at ingest
     import_job_id: int | None = Field(default=None, foreign_key="import_job.id")
     source_row: int | None = None
     origin: str
@@ -210,7 +210,7 @@ class Lane(SQLModel, table=True):
 
 class Flight(SQLModel, table=True):
     __tablename__ = "flight"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     import_job_id: int | None = Field(default=None, foreign_key="import_job.id")
     source_row: int | None = None
     origin: str = Field(index=True)
@@ -222,7 +222,7 @@ class Flight(SQLModel, table=True):
 
 class RouteRow(SQLModel, table=True):
     __tablename__ = "route"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     lane_id: int = Field(foreign_key="lane.id", index=True)
     total_transit_days: int
     legs: list[dict[str, Any]] = _json(list)
@@ -241,7 +241,7 @@ class PricingRequest(SQLModel, table=True):
     """One row per lane. One pricing email per RFP covers every lane, so lanes share message_id."""
 
     __tablename__ = "pricing_request"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     lane_id: int = Field(foreign_key="lane.id", index=True)
     sent_at: datetime | None = _ts()
     message_id: str | None = Field(default=None, index=True)
@@ -252,7 +252,7 @@ class PricingRequest(SQLModel, table=True):
 
 class PricingResponse(SQLModel, table=True):
     __tablename__ = "pricing_response"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     pricing_request_id: int = Field(foreign_key="pricing_request.id", index=True)
     email_message_id: int | None = Field(default=None, foreign_key="email_message.id")
     price_per_ton: float | None = None
@@ -268,7 +268,7 @@ class PricingResponse(SQLModel, table=True):
 
 class Proposal(SQLModel, table=True):
     __tablename__ = "proposal"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     rfp_id: int = Field(foreign_key="rfp.id", index=True)
     proposal_ref: str = Field(unique=True, index=True)
     status: str  # ProposalStatus
@@ -288,7 +288,7 @@ class Proposal(SQLModel, table=True):
 class ProposalLane(SQLModel, table=True):
     __tablename__ = "proposal_lane"
     __table_args__ = (UniqueConstraint("proposal_id", "lane_id"),)
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     proposal_id: int = Field(foreign_key="proposal.id", index=True)
     lane_id: int = Field(foreign_key="lane.id")
     route_id: int | None = Field(default=None, foreign_key="route.id")
@@ -301,7 +301,7 @@ class ProposalLane(SQLModel, table=True):
 
 class KickoffMeeting(SQLModel, table=True):
     __tablename__ = "kickoff_meeting"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     proposal_id: int = Field(foreign_key="proposal.id", unique=True)
     scheduled_for: datetime = _ts(nullable=False)
     attendees: list[str] = _json(list)
@@ -311,7 +311,7 @@ class KickoffMeeting(SQLModel, table=True):
 
 class Checkpoint(SQLModel, table=True):
     __tablename__ = "checkpoint"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     rfp_id: int = Field(foreign_key="rfp.id", index=True)
     type: str  # CheckpointType
     status: str = "pending"  # CheckpointStatus
@@ -326,7 +326,7 @@ class Checkpoint(SQLModel, table=True):
 
 class AgentStepRow(SQLModel, table=True):
     __tablename__ = "agent_step"
-    id: int | None = Field(default=None, primary_key=True)
+    id: int = Field(default=None, primary_key=True)
     thread_ref: str | None = Field(default=None, index=True)  # rfp_ref, or "inbox"
     lane_ref: str | None = Field(default=None, index=True)
     email_message_id: int | None = Field(default=None, foreign_key="email_message.id")

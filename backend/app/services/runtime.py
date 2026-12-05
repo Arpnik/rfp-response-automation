@@ -24,9 +24,11 @@ def set_runner(r: WorkflowRunner | None) -> None:
 
 def submit(fn, *args, **kwargs) -> None:
     """Run graph work off the request thread; progress reaches the UI over WebSocket."""
+
     def wrapped():
         try:
             fn(*args, **kwargs)
         except Exception:
             log.exception("background graph work failed")
+
     pool.submit(wrapped)

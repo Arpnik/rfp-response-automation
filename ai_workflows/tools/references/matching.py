@@ -37,12 +37,18 @@ def _same(a: str | None, b: str | None) -> bool:
 
 def _evidence(source_id: str, text: str, ref: str, where: str) -> dict:
     i = text.upper().find(ref)
-    return {"source_id": source_id, "quote": ref, "start": i if i >= 0 else None,
-            "end": i + len(ref) if i >= 0 else None, "cell": where}
+    return {
+        "source_id": source_id,
+        "quote": ref,
+        "start": i if i >= 0 else None,
+        "end": i + len(ref) if i >= 0 else None,
+        "cell": where,
+    }
 
 
-def match_by_reference(*, message_id: str, sender: str, subject: str, body: str, ref_header: str | None,
-                       known: dict[str, KnownReference]) -> MatchResult:
+def match_by_reference(
+    *, message_id: str, sender: str, subject: str, body: str, ref_header: str | None, known: dict[str, KnownReference]
+) -> MatchResult:
     """Step 1: reference codes in the subject, X-RFP-Ref header, and body footer."""
     refs = find_references(subject, ref_header, body)
     if not refs:
@@ -50,54 +56,93 @@ def match_by_reference(*, message_id: str, sender: str, subject: str, body: str,
 
     evidence = []
     for r in refs:
-        where = "subject" if r in subject.upper() else ("X-RFP-Ref" if ref_header and r in ref_header.upper() else "body")
+        where = (
+            "subject" if r in subject.upper() else ("X-RFP-Ref" if ref_header and r in ref_header.upper() else "body")
+        )
         evidence.append(_evidence(message_id, subject if where == "subject" else body, r, where))
 
     roots = {rfp_root(r) for r in refs}
     if len(roots) > 1:
-        return MatchResult(EmailLabel.NEEDS_REVIEW, "multiple_references",
-                           f"Email carries references for more than one RFP or proposal: {', '.join(sorted(roots))}.",
-                           refs, ReviewReason.MULTIPLE_REFERENCES, evidence)
+        return MatchResult(
+            EmailLabel.NEEDS_REVIEW,
+            "multiple_references",
+            f"Email carries references for more than one RFP or proposal: {', '.join(sorted(roots))}.",
+            refs,
+            ReviewReason.MULTIPLE_REFERENCES,
+            evidence,
+        )
 
     known_refs = [known[r] for r in refs if r in known]
     if not known_refs:
-        return MatchResult(EmailLabel.NEEDS_REVIEW, "unknown_reference",
-                           f"Reference {', '.join(refs)} matches nothing the app sent.",
-                           refs, ReviewReason.UNKNOWN_REFERENCE, evidence)
+        return MatchResult(
+            EmailLabel.NEEDS_REVIEW,
+            "unknown_reference",
+            f"Reference {', '.join(refs)} matches nothing the app sent.",
+            refs,
+            ReviewReason.UNKNOWN_REFERENCE,
+            evidence,
+        )
 
     # Prefer the most specific reference: a lane or proposal over the bare RFP code.
     specific = [k for k in known_refs if k.kind in (ReferenceKind.LANE, ReferenceKind.PROPOSAL)]
     if not specific:
         rfp = known_refs[0]
         if rfp.pricing_sender and _same(rfp.pricing_sender, sender):
-            return MatchResult(EmailLabel.PRICING_REPLY, "rfp_reference_from_pricing",
-                               f"RFP reference {rfp.ref} from the pricing address {sender}; pricing was requested "
-                               f"for this RFP, so lanes are matched from the reply text.", [rfp.ref], None, evidence)
-        return MatchResult(EmailLabel.NEEDS_REVIEW, "rfp_reference_only",
-                           f"Only the RFP reference {known_refs[0].ref} is present; no lane or proposal reference.",
-                           refs, ReviewReason.NO_REFERENCE, evidence)
+            return MatchResult(
+                EmailLabel.PRICING_REPLY,
+                "rfp_reference_from_pricing",
+                f"RFP reference {rfp.ref} from the pricing address {sender}; pricing was requested "
+                f"for this RFP, so lanes are matched from the reply text.",
+                [rfp.ref],
+                None,
+                evidence,
+            )
+        return MatchResult(
+            EmailLabel.NEEDS_REVIEW,
+            "rfp_reference_only",
+            f"Only the RFP reference {known_refs[0].ref} is present; no lane or proposal reference.",
+            refs,
+            ReviewReason.NO_REFERENCE,
+            evidence,
+        )
 
     mismatched = [k for k in specific if not _same(k.expected_sender, sender)]
     if mismatched:
         k = mismatched[0]
-        return MatchResult(EmailLabel.NEEDS_REVIEW, "reference_sender_mismatch",
-                           f"Reference {k.ref} is expected from {k.expected_sender or 'an approved address'}, "
-                           f"but this email is from {sender}. A reference alone never links an email (D10).",
-                           refs, ReviewReason.REFERENCE_SENDER_MISMATCH, evidence)
+        return MatchResult(
+            EmailLabel.NEEDS_REVIEW,
+            "reference_sender_mismatch",
+            f"Reference {k.ref} is expected from {k.expected_sender or 'an approved address'}, "
+            f"but this email is from {sender}. A reference alone never links an email (D10).",
+            refs,
+            ReviewReason.REFERENCE_SENDER_MISMATCH,
+            evidence,
+        )
 
     kinds = {k.kind for k in specific}
     if len(kinds) > 1:
-        return MatchResult(EmailLabel.NEEDS_REVIEW, "multiple_references",
-                           "Email carries both lane and proposal references.", refs,
-                           ReviewReason.MULTIPLE_REFERENCES, evidence)
+        return MatchResult(
+            EmailLabel.NEEDS_REVIEW,
+            "multiple_references",
+            "Email carries both lane and proposal references.",
+            refs,
+            ReviewReason.MULTIPLE_REFERENCES,
+            evidence,
+        )
     kind = kinds.pop()
-    return MatchResult(_label_for(kind), "reference_match",
-                       f"Reference {', '.join(k.ref for k in specific)} found and the sender {sender} is the "
-                       f"expected address.", [k.ref for k in specific], None, evidence)
+    return MatchResult(
+        _label_for(kind),
+        "reference_match",
+        f"Reference {', '.join(k.ref for k in specific)} found and the sender {sender} is the expected address.",
+        [k.ref for k in specific],
+        None,
+        evidence,
+    )
 
 
-def match_by_thread(*, sender: str, in_reply_to: str | None, references: str | None,
-                    sent_ids: dict[str, KnownReference]) -> MatchResult:
+def match_by_thread(
+    *, sender: str, in_reply_to: str | None, references: str | None, sent_ids: dict[str, KnownReference]
+) -> MatchResult:
     """Step 2: In-Reply-To / References header against Message-IDs we sent."""
     candidates = [in_reply_to] if in_reply_to else []
     candidates += (references or "").split()
@@ -106,12 +151,21 @@ def match_by_thread(*, sender: str, in_reply_to: str | None, references: str | N
         if k is None:
             continue
         if not _same(k.expected_sender, sender):
-            return MatchResult(EmailLabel.NEEDS_REVIEW, "thread_sender_mismatch",
-                               f"Replies to our message for {k.ref}, but comes from {sender}, not "
-                               f"{k.expected_sender}.", [k.ref], ReviewReason.REFERENCE_SENDER_MISMATCH,
-                               [{"source_id": mid, "quote": mid, "cell": "In-Reply-To"}])
-        return MatchResult(_label_for(k.kind), "thread_match",
-                           f"No reference in the text, but the email replies to our message for {k.ref} "
-                           f"and comes from the expected sender.", [k.ref], None,
-                           [{"source_id": mid, "quote": mid, "cell": "In-Reply-To"}])
+            return MatchResult(
+                EmailLabel.NEEDS_REVIEW,
+                "thread_sender_mismatch",
+                f"Replies to our message for {k.ref}, but comes from {sender}, not {k.expected_sender}.",
+                [k.ref],
+                ReviewReason.REFERENCE_SENDER_MISMATCH,
+                [{"source_id": mid, "quote": mid, "cell": "In-Reply-To"}],
+            )
+        return MatchResult(
+            _label_for(k.kind),
+            "thread_match",
+            f"No reference in the text, but the email replies to our message for {k.ref} "
+            f"and comes from the expected sender.",
+            [k.ref],
+            None,
+            [{"source_id": mid, "quote": mid, "cell": "In-Reply-To"}],
+        )
     return MatchResult(None, "no_thread_match", "Does not reply to any message we sent.")

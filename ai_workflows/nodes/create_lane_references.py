@@ -18,10 +18,17 @@ def create_lane_references(state: RfpWorkflowState) -> dict:
     with session_scope() as s:
         lanes = priceable_lanes(s, state.rfp_id)
         for ln in lanes:
-            add_reference(s, ln.lane_ref, ReferenceKind.LANE, rfp_id=state.rfp_id, lane_id=ln.id,
-                          expected_sender=pricing)
+            add_reference(
+                s, ln.lane_ref, ReferenceKind.LANE, rfp_id=state.rfp_id, lane_id=ln.id, expected_sender=pricing
+            )
         refs = {str(ln.id): ln.lane_ref for ln in lanes}
-    record_step("create_lane_references", "register", source_ref=f"rfp:{state.rfp_ref}", thread_ref=state.rfp_ref,
-                reasoning=f"Registered {len(refs)} lane references; replies quoting them must come from "
-                          f"{pricing or 'the pricing address'}.", output={"count": len(refs)})
+    record_step(
+        "create_lane_references",
+        "register",
+        source_ref=f"rfp:{state.rfp_ref}",
+        thread_ref=state.rfp_ref,
+        reasoning=f"Registered {len(refs)} lane references; replies quoting them must come from "
+        f"{pricing or 'the pricing address'}.",
+        output={"count": len(refs)},
+    )
     return {"lane_refs": refs}

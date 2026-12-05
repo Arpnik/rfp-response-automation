@@ -1,7 +1,7 @@
 """Developer commands.
 
-    uv run python -m backend.app.manage reset-db   # drop and recreate every table (dev only; deletes data)
-    uv run python -m backend.app.manage init-db    # create missing tables
+uv run python -m backend.app.manage reset-db   # drop and recreate every table (dev only; deletes data)
+uv run python -m backend.app.manage init-db    # create missing tables
 """
 
 import sys

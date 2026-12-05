@@ -12,15 +12,35 @@ def _steps(engine):
 
 
 def call(threshold=0.85):
-    return structured_call("email_triage", EmailTriage,
-                           {"message_id": "<m1>", "from_header": "a@b.c", "subject": "s", "attachments": "none",
-                            "body": "Please quote JFK to CDG"},
-                           node="triage_email", action="llm_triage", source_ref="email:<m1>", threshold=threshold)
+    return structured_call(
+        "email_triage",
+        EmailTriage,
+        {
+            "message_id": "<m1>",
+            "from_header": "a@b.c",
+            "subject": "s",
+            "attachments": "none",
+            "body": "Please quote JFK to CDG",
+        },
+        node="triage_email",
+        action="llm_triage",
+        source_ref="email:<m1>",
+        threshold=threshold,
+    )
 
 
 def test_every_prompt_loads():
-    for name in ["email_triage", "column_mapping", "requirement_extraction", "pricing_reply", "quote_draft",
-                 "shipper_reply", "contact_extraction", "clarification_draft", "answer_draft"]:
+    for name in [
+        "email_triage",
+        "column_mapping",
+        "requirement_extraction",
+        "pricing_reply",
+        "quote_draft",
+        "shipper_reply",
+        "contact_extraction",
+        "clarification_draft",
+        "answer_draft",
+    ]:
         p = load_prompt(name)
         assert p.version.startswith("v") and p.system and "{{" in p.user
 

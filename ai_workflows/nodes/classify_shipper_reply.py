@@ -2,11 +2,13 @@
 
 from datetime import UTC, datetime
 
+from sqlmodel import select
+
 from ai_workflows.llm.client import structured_call
 from ai_workflows.nodes._common import mark_processed
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
-from ai_workflows.persistence.repo import now
+from ai_workflows.persistence.repo import now, one
 from ai_workflows.tools.references.codes import find_references
 from models.config.settings import get_settings
 from models.db.tables import EmailMessage, Proposal, Reference, ReviewItem
@@ -18,15 +20,32 @@ from models.workflow.state import RfpWorkflowState
 def classify_shipper_reply(state: RfpWorkflowState) -> dict:
     threshold = get_settings().triage_min_confidence
     with session_scope() as s:
-        email = s.get(EmailMessage, state.pending_shipper_email_id)
-        s.get(Proposal, state.proposal_id).last_reply_at = email.received_at or now()
-        mid, frm, subj, body, eid = (email.message_id, f"{email.from_name or ''} <{email.from_address}>",
-                                     email.subject, email.body_text, email.id)
-    res = structured_call("shipper_reply", ShipperReplyClassification,
-                          {"message_id": mid, "from_header": frm, "subject": subj, "body": body,
-                           "today": datetime.now(UTC).date().isoformat()},
-                          node="classify_shipper_reply", action="llm_classify", source_ref=f"email:{mid}",
-                          thread_ref=state.rfp_ref, email_message_id=eid, threshold=threshold)
+        email = one(s, EmailMessage, state.pending_shipper_email_id)
+        one(s, Proposal, state.proposal_id).last_reply_at = email.received_at or now()
+        mid, frm, subj, body, eid = (
+            email.message_id,
+            f"{email.from_name or ''} <{email.from_address}>",
+            email.subject,
+            email.body_text,
+            email.id,
+        )
+    res = structured_call(
+        "shipper_reply",
+        ShipperReplyClassification,
+        {
+            "message_id": mid,
+            "from_header": frm,
+            "subject": subj,
+            "body": body,
+            "today": datetime.now(UTC).date().isoformat(),
+        },
+        node="classify_shipper_reply",
+        action="llm_classify",
+        source_ref=f"email:{mid}",
+        thread_ref=state.rfp_ref,
+        email_message_id=eid,
+        threshold=threshold,
+    )
     out = res.output
     # The reference is checked deterministically too: the model may only report one that is in the text.
     text_refs = [r for r in find_references(subj, body) if r.startswith("PRP-")]
@@ -39,14 +58,24 @@ def classify_shipper_reply(state: RfpWorkflowState) -> dict:
 
     if ref and ref != state.proposal_ref:
         with session_scope() as s:
-            known = s.query(Reference).filter(Reference.ref == ref).first()
-            s.add(ReviewItem(email_message_id=eid, reason=ReviewReason.UNKNOWN_REFERENCE if not known
-                             else ReviewReason.MULTIPLE_REFERENCES,
-                             detail=f"Reply in the thread of {state.proposal_ref} quotes {ref}."))
-            s.get(EmailMessage, eid).current_label = "needs_review"
+            known = s.exec(select(Reference).where(Reference.ref == ref)).first()
+            s.add(
+                ReviewItem(
+                    email_message_id=eid,
+                    reason=ReviewReason.UNKNOWN_REFERENCE if not known else ReviewReason.MULTIPLE_REFERENCES,
+                    detail=f"Reply in the thread of {state.proposal_ref} quotes {ref}.",
+                )
+            )
+            one(s, EmailMessage, eid).current_label = "needs_review"
         mark_processed(eid)
-        record_step("classify_shipper_reply", "reference_mismatch", source_ref=f"email:{mid}", thread_ref=state.rfp_ref,
-                    email_message_id=eid, reasoning=f"Reply quotes {ref}, not {state.proposal_ref}; sent to a human.")
+        record_step(
+            "classify_shipper_reply",
+            "reference_mismatch",
+            source_ref=f"email:{mid}",
+            thread_ref=state.rfp_ref,
+            email_message_id=eid,
+            reasoning=f"Reply quotes {ref}, not {state.proposal_ref}; sent to a human.",
+        )
         return {"branch": "wait", "pending_shipper_email_id": None, "last_classification": cls}
 
     if out is None or ref is None or out.intent == ShipperIntent.OTHER or not res.accepted:

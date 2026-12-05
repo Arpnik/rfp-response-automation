@@ -34,16 +34,28 @@ def _branch(state: RfpWorkflowState) -> str:
 def build_graph() -> StateGraph:
     g = StateGraph(RfpWorkflowState)
     nodes = {
-        "ingest": ingest, "discover_shipper": discover_shipper, "parse_requirements": parse_requirements,
-        "plan_routes": plan_routes, "route_plan_approval": route_plan_approval,
-        "create_lane_references": create_lane_references, "send_pricing_requests": send_pricing_requests,
-        "await_pricing_replies": await_pricing_replies, "parse_pricing_replies": parse_pricing_replies,
-        "check_all_lanes_priced": check_all_lanes_priced, "send_pricing_followup": send_pricing_followup,
-        "pricing_review": pricing_review, "create_proposal_reference": create_proposal_reference,
-        "draft_quote": draft_quote, "quote_approval": quote_approval, "send_quote": send_quote,
-        "await_shipper_reply": await_shipper_reply, "classify_shipper_reply": classify_shipper_reply,
-        "request_clarification": request_clarification, "answer_shipper": answer_shipper,
-        "record_rejection": record_rejection, "kickoff_and_persist": kickoff_and_persist,
+        "ingest": ingest,
+        "discover_shipper": discover_shipper,
+        "parse_requirements": parse_requirements,
+        "plan_routes": plan_routes,
+        "route_plan_approval": route_plan_approval,
+        "create_lane_references": create_lane_references,
+        "send_pricing_requests": send_pricing_requests,
+        "await_pricing_replies": await_pricing_replies,
+        "parse_pricing_replies": parse_pricing_replies,
+        "check_all_lanes_priced": check_all_lanes_priced,
+        "send_pricing_followup": send_pricing_followup,
+        "pricing_review": pricing_review,
+        "create_proposal_reference": create_proposal_reference,
+        "draft_quote": draft_quote,
+        "quote_approval": quote_approval,
+        "send_quote": send_quote,
+        "await_shipper_reply": await_shipper_reply,
+        "classify_shipper_reply": classify_shipper_reply,
+        "request_clarification": request_clarification,
+        "answer_shipper": answer_shipper,
+        "record_rejection": record_rejection,
+        "kickoff_and_persist": kickoff_and_persist,
         "kickoff_approval": kickoff_approval,
     }
     for name, fn in nodes.items():
@@ -52,34 +64,54 @@ def build_graph() -> StateGraph:
     g.add_edge(START, "ingest")
     g.add_conditional_edges("ingest", _branch, {"next": "discover_shipper", "end": END})
     g.add_conditional_edges("discover_shipper", _branch, {"next": "parse_requirements", "end": END})
-    g.add_edge("parse_requirements", "plan_routes")          # [requirement_confirmation] inside
-    g.add_edge("plan_routes", "route_plan_approval")         # [lane_override] inside
-    g.add_conditional_edges("route_plan_approval", _branch,  # CHECKPOINT 1
-                            {"next": "create_lane_references", "replan": "plan_routes", "end": END})
+    g.add_edge("parse_requirements", "plan_routes")  # [requirement_confirmation] inside
+    g.add_edge("plan_routes", "route_plan_approval")  # [lane_override] inside
+    g.add_conditional_edges(
+        "route_plan_approval",
+        _branch,  # CHECKPOINT 1
+        {"next": "create_lane_references", "replan": "plan_routes", "end": END},
+    )
     g.add_edge("create_lane_references", "send_pricing_requests")
     g.add_edge("send_pricing_requests", "await_pricing_replies")
-    g.add_conditional_edges("await_pricing_replies", _branch,
-                            {"parse": "parse_pricing_replies", "followup": "send_pricing_followup",
-                             "pricing_review": "pricing_review"})
+    g.add_conditional_edges(
+        "await_pricing_replies",
+        _branch,
+        {"parse": "parse_pricing_replies", "followup": "send_pricing_followup", "pricing_review": "pricing_review"},
+    )
     g.add_edge("parse_pricing_replies", "check_all_lanes_priced")
-    g.add_conditional_edges("check_all_lanes_priced", _branch,
-                            {"wait": "await_pricing_replies", "pricing_review": "pricing_review",
-                             "complete": "create_proposal_reference"})
-    g.add_conditional_edges("send_pricing_followup", _branch,
-                            {"wait": "await_pricing_replies", "pricing_review": "pricing_review",
-                             "check": "check_all_lanes_priced"})
+    g.add_conditional_edges(
+        "check_all_lanes_priced",
+        _branch,
+        {"wait": "await_pricing_replies", "pricing_review": "pricing_review", "complete": "create_proposal_reference"},
+    )
+    g.add_conditional_edges(
+        "send_pricing_followup",
+        _branch,
+        {"wait": "await_pricing_replies", "pricing_review": "pricing_review", "check": "check_all_lanes_priced"},
+    )
     g.add_edge("pricing_review", "check_all_lanes_priced")
     g.add_edge("create_proposal_reference", "draft_quote")
     g.add_edge("draft_quote", "quote_approval")
-    g.add_conditional_edges("quote_approval", _branch,       # CHECKPOINT 2
-                            {"send": "send_quote", "redraft": "draft_quote", "end": END})
+    g.add_conditional_edges(
+        "quote_approval",
+        _branch,  # CHECKPOINT 2
+        {"send": "send_quote", "redraft": "draft_quote", "end": END},
+    )
     g.add_edge("send_quote", "await_shipper_reply")
-    g.add_conditional_edges("await_shipper_reply", _branch,
-                            {"classify": "classify_shipper_reply", "wait": "await_shipper_reply"})
-    g.add_conditional_edges("classify_shipper_reply", _branch,
-                            {"wait": "await_shipper_reply", "clarify": "request_clarification",
-                             "question": "answer_shipper", "reject": "record_rejection",
-                             "accept": "kickoff_and_persist"})
+    g.add_conditional_edges(
+        "await_shipper_reply", _branch, {"classify": "classify_shipper_reply", "wait": "await_shipper_reply"}
+    )
+    g.add_conditional_edges(
+        "classify_shipper_reply",
+        _branch,
+        {
+            "wait": "await_shipper_reply",
+            "clarify": "request_clarification",
+            "question": "answer_shipper",
+            "reject": "record_rejection",
+            "accept": "kickoff_and_persist",
+        },
+    )
     g.add_edge("request_clarification", "await_shipper_reply")
     g.add_edge("answer_shipper", "await_shipper_reply")
     g.add_edge("record_rejection", END)

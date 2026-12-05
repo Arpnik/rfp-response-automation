@@ -9,7 +9,7 @@ from ai_workflows.llm.client import structured_call
 from ai_workflows.nodes._common import resuming, wait_for_human
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
-from ai_workflows.persistence.repo import lanes_for
+from ai_workflows.persistence.repo import lanes_for, one
 from ai_workflows.tools.requirements.keywords import apply_keyword_rules
 from models.config.settings import get_settings
 from models.db.tables import Lane
@@ -27,39 +27,54 @@ def parse_requirements(state: RfpWorkflowState) -> dict:
         if not flagged:
             return {"branch": "next"}
         payload = {"lanes": flagged}
-    decision = wait_for_human(state, CheckpointType.REQUIREMENT_CONFIRMATION, payload,
-                              node="parse_requirements",
-                              reasoning=f"{len(payload['lanes'])} lane(s) need their services confirmed.")
+    decision = wait_for_human(
+        state,
+        CheckpointType.REQUIREMENT_CONFIRMATION,
+        payload,
+        node="parse_requirements",
+        reasoning=f"{len(payload['lanes'])} lane(s) need their services confirmed.",
+    )
     reviewer = decision.get("_decided_by") or "reviewer"
     confirmed: dict[str, list[str]] = decision.get("lanes", {})
     with session_scope() as s:
         for item in payload["lanes"]:
-            lane = s.get(Lane, item["lane_id"])
+            lane = one(s, Lane, item["lane_id"])
             services = confirmed.get(str(lane.id), item["proposed_services"])
             lane.parsed_requirements = [Service(x).value for x in services]
             lane.requirements_method = "human"
             lane.ambiguous_phrases = []
-    record_step("parse_requirements", "human_confirmation", actor=Actor.HUMAN, source_ref=f"human:{reviewer}",
-                thread_ref=state.rfp_ref, reasoning=decision.get("notes") or
-                f"{reviewer} confirmed services for {len(payload['lanes'])} lane(s).",
-                output={"lanes": confirmed})
+    record_step(
+        "parse_requirements",
+        "human_confirmation",
+        actor=Actor.HUMAN,
+        source_ref=f"human:{reviewer}",
+        thread_ref=state.rfp_ref,
+        reasoning=decision.get("notes") or f"{reviewer} confirmed services for {len(payload['lanes'])} lane(s).",
+        output={"lanes": confirmed},
+    )
     return {"branch": "next"}
 
 
 def _parse_all(state: RfpWorkflowState) -> list[dict]:
     threshold = get_settings().triage_min_confidence
     with session_scope() as s:
-        lanes = [(ln.id, ln.lane_ref, ln.origin, ln.destination, ln.raw_requirements_text)
-                 for ln in lanes_for(s, state.rfp_id)]
+        lanes = [
+            (ln.id, ln.lane_ref, ln.origin, ln.destination, ln.raw_requirements_text)
+            for ln in lanes_for(s, state.rfp_id)
+        ]
     flagged: list[dict] = []
     for start in range(0, len(lanes), BATCH_SIZE):
-        batch = lanes[start:start + BATCH_SIZE]
+        batch = lanes[start : start + BATCH_SIZE]
         refs = [b[1] for b in batch]
         res = structured_call(
-            "requirement_extraction", RequirementExtractionBatch,
+            "requirement_extraction",
+            RequirementExtractionBatch,
             {"lanes": [{"lane_reference": r, "origin": o, "destination": d, "note": t} for _, r, o, d, t in batch]},
-            node="parse_requirements", action=f"llm_batch_{start // BATCH_SIZE + 1}",
-            source_ref=f"lanes:{refs[0]}..{refs[-1]}", thread_ref=state.rfp_ref)
+            node="parse_requirements",
+            action=f"llm_batch_{start // BATCH_SIZE + 1}",
+            source_ref=f"lanes:{refs[0]}..{refs[-1]}",
+            thread_ref=state.rfp_ref,
+        )
         by_ref = {x.lane_reference.upper(): x for x in (res.output.lanes if res.output else [])}
         for lane_id, ref, _o, _d, text in batch:
             kw = apply_keyword_rules(text, ref)
@@ -75,26 +90,49 @@ def _parse_all(state: RfpWorkflowState) -> list[dict]:
                 if kw.decided and set(kw.services) != set(out.required_services):
                     problems.append(
                         f"Keyword rules found {sorted(s.value for s in kw.services)}, the LLM found "
-                        f"{sorted(s.value for s in out.required_services)}.")
+                        f"{sorted(s.value for s in out.required_services)}."
+                    )
             services = [sv.value for sv in (out.required_services if out else kw.services)]
             with session_scope() as s:
-                lane = s.get(Lane, lane_id)
+                lane = one(s, Lane, lane_id)
                 lane.parsed_requirements = services
                 lane.requirements_notes = out.notes if out else None
                 lane.requirements_confidence = out.confidence if out else None
                 lane.ambiguous_phrases = out.ambiguous_phrases if out else []
                 lane.keyword_services = [sv.value for sv in kw.services] if kw.decided else None
                 lane.requirements_method = "llm" if out else "keyword"
-            record_step("parse_requirements", "lane_requirements", source_ref=f"lane:{ref}#requirements_text",
-                        thread_ref=state.rfp_ref, lane_ref=ref,
-                        reasoning=(out.reasoning if out else kw.reasoning) +
-                                  (f" Keyword cross-check: {'agrees' if kw.decided and not problems else kw.reasoning}"),
-                        evidence=[e.model_dump() for e in out.evidence] if out else kw.evidence,
-                        confidence=out.confidence if out else None, threshold=threshold,
-                        output={"services": services, "notes": out.notes if out else None,
-                                "keyword_services": [sv.value for sv in kw.services] if kw.decided else None,
-                                "needs_confirmation": bool(problems), "problems": problems})
+            record_step(
+                "parse_requirements",
+                "lane_requirements",
+                source_ref=f"lane:{ref}#requirements_text",
+                thread_ref=state.rfp_ref,
+                lane_ref=ref,
+                reasoning=(
+                    f"{out.reasoning} Keyword cross-check: "
+                    + ("agrees." if kw.decided and not problems else kw.reasoning)
+                    if out
+                    else f"The LLM gave no answer for this lane, so a person must confirm. {kw.reasoning}"
+                ),
+                evidence=[e.model_dump() for e in out.evidence] if out else kw.evidence,
+                confidence=out.confidence if out else None,
+                threshold=threshold,
+                output={
+                    "services": services,
+                    "notes": out.notes if out else None,
+                    "keyword_services": [sv.value for sv in kw.services] if kw.decided else None,
+                    "needs_confirmation": bool(problems),
+                    "problems": problems,
+                },
+            )
             if problems:
-                flagged.append({"lane_id": lane_id, "lane_ref": ref, "text": text, "proposed_services": services,
-                                "notes": out.notes if out else None, "problems": problems})
+                flagged.append(
+                    {
+                        "lane_id": lane_id,
+                        "lane_ref": ref,
+                        "text": text,
+                        "proposed_services": services,
+                        "notes": out.notes if out else None,
+                        "problems": problems,
+                    }
+                )
     return flagged

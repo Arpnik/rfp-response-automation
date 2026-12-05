@@ -1,94 +1,342 @@
 # rfp-response-automation
 An AI-assisted app that helps an air-freight client's RFP Response Team turn a shipper's Request for Proposal into a priced, routed quote, with humans approving key decisions and a live view of what the AI agents are doing.
 
-See [Design.md](Design.md) for the full design.
+See [Design.md](Design.md) for the full design (v0.6; section 20 lists the changes made while building).
+
+## Contents
+
+- [Architecture](#architecture)
+- [Repository layout](#repository-layout)
+- [1. Prerequisites](#1-prerequisites)
+- [2. Install](#2-install)
+- [3. Configure `.env`](#3-configure-env)
+- [4. Email setup (Yahoo Mail)](#4-email-setup-yahoo-mail)
+- [5. Anthropic and Langfuse](#5-anthropic-and-langfuse)
+- [6. Run the app](#6-run-the-app)
+- [7. First run walkthrough](#7-first-run-walkthrough)
+- [8. Simulator](#8-simulator)
+- [9. Tests, linting, and CI](#9-tests-linting-and-ci)
+- [10. Switching email provider](#10-switching-email-provider)
+- [11. Troubleshooting](#11-troubleshooting)
+
+## Architecture
+
+```
+          ┌─────────────────────── Browser: React UI (:5173) ───────────────────────┐
+          │ Inbox · Imports · RFPs (checkpoint forms) · Shippers · Settings         │
+          │ Agent orchestration panel (docked on the right, live)                   │
+          └──────────────┬──────────────────────────────────────┬───────────────────┘
+                   REST /api/*                          WebSocket /api/steps/ws
+                         │                                      │
+┌────────────────────────▼──────────────────────────────────────▼───────────────────┐
+│ backend/  FastAPI (:8000)                                                          │
+│   routes → services (record decision, resume run) → WebSocket hub (live steps)    │
+│   email poller thread, every EMAIL_POLL_SECONDS → ai_workflows inbox processing   │
+└────────────────────────┬───────────────────────────────────────┬──────────────────┘
+                         │                                       │
+┌────────────────────────▼───────────────────────────────┐  ┌────▼──────────────────────┐
+│ ai_workflows/                                          │  │ PostgreSQL (Docker)       │
+│   LangGraph RFP graph, one thread per RFP reference:   │◄►│  app tables (SQLModel)    │
+│     ingest → shipper → requirements → routes → CP1 →   │  │  agent_step audit trail   │
+│     pricing → quote CP2 → shipper reply → kickoff      │  │  LangGraph checkpoints    │
+│   tools: routing engine, imports + column mapping,     │  └───────────────────────────┘
+│          triage, references, shipper matching          │──► Anthropic (Claude, via LlamaIndex)
+│   integrations/email: SMTP sender, IMAP reader,        │──► Langfuse Cloud (traces)
+│          provider presets (config.py)                  │◄─► Mail provider (Yahoo by default):
+└────────────────────────────────────────────────────────┘      app inbox + pricing team
+models/            every Pydantic / SQLModel model, shared by all of the above
+scripts/simulator/ plays the pricing team (real mailbox or inject), shippers and others (inject)
+```
+
+- **Email in:** the poller reads the app mailbox over IMAP. Each new email is stored once, then triaged: references first, then rules, then Claude. It then starts an RFP run or resumes the run it belongs to.
+- **Email out:** everything the app sends goes through one outbox. The outbox adds the reference code to the subject, an `X-RFP-Ref` header, and the footer.
+- **Humans:** wherever the graph needs a decision, it pauses at a checkpoint. The UI shows a form for it, and the backend resumes the graph once the decision is recorded.
+- **Shippers** are never configured. They are discovered from mail arriving in the app inbox, and a person approves each new sender.
+- **Email provider:** chosen in `.env` (`EMAIL_PROVIDER`, Yahoo by default). Only `ai_workflows/integrations/email/config.py` knows about providers (section 10).
 
 ## Repository layout
 
 | Folder | What it holds |
 |---|---|
-| `frontend/` | React + TypeScript (Vite) UI |
+| `frontend/` | React + TypeScript UI (Vite, Tailwind, React Query) |
 | `backend/` | FastAPI app: REST, WebSocket, background email poller |
-| `ai_workflows/` | LangGraph graph, LlamaIndex LLM calls, routing, imports, triage, email, simulator |
+| `ai_workflows/` | LangGraph graph, LlamaIndex LLM calls, routing, imports, triage, email, persistence |
 | `models/` | Every Pydantic / SQLModel model, shared by all of the above |
+| `scripts/simulator/` | Email simulator; scenarios split into `pricing/`, `shipper/`, `other/`, `suites/` |
+| `scripts/hooks/` | Helpers used by the pre-commit hooks |
+| `.github/workflows/` | CI on push and pull request to `main` |
 | `data/` | Mock data: `Air_Freight_RFP_Mock_Data.xlsx` (Shipper RFP + Transit Table) |
 
-## Prerequisites
+## 1. Prerequisites
 
-- [uv](https://docs.astral.sh/uv/) (Python is pinned to 3.12 in `.python-version`)
-- Docker Desktop (for PostgreSQL)
-- Node 20+ (for the frontend)
+| Tool | Version | Install (macOS) |
+|---|---|---|
+| [uv](https://docs.astral.sh/uv/) | latest | `brew install uv`, or `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| Python | 3.12 (pinned in `.python-version`) | nothing to do: uv downloads it |
+| Docker Desktop | recent | <https://www.docker.com/products/docker-desktop/> |
+| Node.js | 22 (`frontend/.nvmrc`) | `brew install nvm`, then `nvm install 22` |
+| Git | any | `xcode-select --install` |
 
-## 1. Configure `.env`
+You also need:
+- Two Yahoo Mail accounts (step 4).
+- An Anthropic API key (step 5).
+- Optionally, a Langfuse Cloud project (step 5).
+
+## 2. Install
 
 ```bash
-cp .env.example .env   # already done if .env exists
+git clone <this repo> rfp-response-automation
+cd rfp-response-automation
+
+uv sync                                   # Python 3.12, all workspace packages, dev tools
+(cd frontend && nvm use 22 && npm ci)     # frontend packages
+uv run pre-commit install                 # run the linters automatically before each commit
+cp .env.example .env                      # then fill it in (next step)
 ```
 
-Then fill in the values below. `.env` is gitignored; never commit it.
+## 3. Configure `.env`
+
+`.env` is gitignored; never commit it.
 
 | Key | Value |
 |---|---|
-| `ANTHROPIC_API_KEY` | Your Anthropic API key (console.anthropic.com → API keys) |
+| `ANTHROPIC_API_KEY` | Your Anthropic API key (step 5) |
 | `LLM_MODEL` | `claude-sonnet-5-5` by default |
 | `LLM_EFFORT` | `medium` by default (`low` … `max`) |
-| `TRIAGE_MIN_CONFIDENCE` | `0.85` by default |
-| `APP_EMAIL`, `APP_EMAIL_PASSWORD` | The client's inbox: the app sends from and reads this account |
-| `PRICING_EMAIL`, `PRICING_EMAIL_PASSWORD` | The pricing team (played by the simulator) |
-| `SHIPPER_EMAIL`, `SHIPPER_EMAIL_PASSWORD` | A test shipper (played by the simulator) |
-| `OTHER_EMAIL`, `OTHER_EMAIL_PASSWORD` | Optional: marketing / unknown senders (simulator) |
-| `DATABASE_URL` | `postgresql+psycopg://rfp:rfp@localhost:5432/rfp` for the Docker database |
-| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | From Langfuse Cloud (see step 3). Leave empty to turn tracing off. |
-| `LANGFUSE_HOST` | `https://cloud.langfuse.com` (or `https://us.cloud.langfuse.com` for a US project) |
+| `TRIAGE_MIN_CONFIDENCE` | `0.85` by default. Below it, the LLM's answer goes to a person. |
+| `EMAIL_PROVIDER` | `yahoo` (default). Other presets: `gmail`, `aol`, `icloud`, `zoho`, `fastmail`; or `custom` (section 10). |
+| `APP_EMAIL`, `APP_EMAIL_PASSWORD` | The client's inbox: the app sends from and reads this account. The password is a Yahoo **app password**. |
+| `PRICING_EMAIL`, `PRICING_EMAIL_PASSWORD` | The pricing team. The app sends pricing requests to this address. Only the simulator uses the password, to reply as the pricing team. |
+| `DATABASE_URL` | `postgresql+psycopg://rfp:rfp@localhost:5432/rfp` (the Docker database) |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | From Langfuse Cloud. Leave empty to turn tracing off. |
+| `LANGFUSE_HOST` | `https://cloud.langfuse.com` (EU) or `https://us.cloud.langfuse.com` (US) |
+| `LANGFUSE_PROJECT_ID` | Optional: lets the orchestration panel link each step to its trace |
+| `DEV_EMAIL_INJECTION` | `true` in development: lets the simulator inject inbound emails without a mailbox |
+| `EMAIL_POLL_SECONDS` | How often the app inbox is read (default `30`) |
 
-## 2. Gmail setup (one-time, per account)
+Shippers are **not** configured anywhere. The app discovers them from mail arriving in `APP_EMAIL`.
 
-The app uses four free Gmail accounts: **app**, **pricing**, **shipper**, and optionally **other**. Each one needs an **app password**, a 16-character password that lets the app use SMTP and IMAP without your normal password. Repeat these steps for every account.
+## 4. Email setup (Yahoo Mail)
 
-1. **Create the account.** Go to <https://accounts.google.com/signup> and create it, for example `acme-rfp-app@gmail.com`. Skip this if you're reusing an account.
-2. **Turn on 2-Step Verification.** Open <https://myaccount.google.com/security>, go to **How you sign in to Google**, click **2-Step Verification**, and follow the prompts. App passwords are only offered once this is on.
-3. **Create an app password.** Open <https://myaccount.google.com/apppasswords> (or search "App passwords" in your Google Account), enter a name such as `rfp-app`, and click **Create**.
-4. **Copy the 16-character password** Google shows, for example `abcd efgh ijkl mnop`. It is shown only once. Spaces are fine; the app removes them.
-5. **Check IMAP access.** IMAP is always on for personal Gmail accounts (Google removed the toggle in 2025). If you use a Google Workspace account, make sure your admin allows IMAP.
-6. **Put the address and password in `.env`:**
+The app uses two Yahoo Mail accounts: **app** (the client's inbox) and **pricing** (the pricing team). Yahoo doesn't let other apps sign in with your normal password, so each account needs an **app password**. Do these steps for both accounts:
+
+1. **Create the account** at <https://login.yahoo.com/account/create>, for example `acme-rfp-app@yahoo.com`. Skip this if you're reusing one.
+2. **Open Account security** at <https://login.yahoo.com/account/security>.
+3. **Generate an app password.**
+   1. Click **Generate app password** (sometimes labeled *Generate and manage app passwords*).
+   2. Enter a name such as `rfp-app` and click **Generate password**.
+   3. If Yahoo asks you to turn on 2-step verification first, do that, then come back.
+4. **Copy the password.** It is 16 letters, and Yahoo shows it only once. Spaces are fine; the app removes them.
+5. **Nothing else to switch on.** Yahoo Mail allows IMAP and SMTP access by default.
+6. **Put the addresses and passwords in `.env`:**
 
    ```dotenv
-   APP_EMAIL=acme-rfp-app@gmail.com
-   APP_EMAIL_PASSWORD=abcd efgh ijkl mnop
-   PRICING_EMAIL=acme-rfp-pricing@gmail.com
-   PRICING_EMAIL_PASSWORD=qrst uvwx yzab cdef
-   SHIPPER_EMAIL=acme-rfp-shipper@gmail.com
-   SHIPPER_EMAIL_PASSWORD=...
-   OTHER_EMAIL=acme-rfp-other@gmail.com      # optional
-   OTHER_EMAIL_PASSWORD=...
+   EMAIL_PROVIDER=yahoo
+   APP_EMAIL=acme-rfp-app@yahoo.com
+   APP_EMAIL_PASSWORD=abcdefghijklmnop
+   PRICING_EMAIL=acme-rfp-pricing@yahoo.com
+   PRICING_EMAIL_PASSWORD=qrstuvwxyzabcdef
    ```
 
-7. **Run the round-trip check.** The app account sends a test request to the pricing account, the pricing account replies, and the app reads the reply:
+7. **Run the round-trip check.** The app account emails the pricing account, the pricing account replies, and the app reads the reply:
 
    ```bash
-   uv run python -m ai_workflows.simulator.roundtrip
+   uv run python -m scripts.simulator.roundtrip
    ```
 
-   It prints `PASSED` when the reply is threaded and carries the reference code. If it warns that a message landed in **Spam**, open that account in Gmail, mark the message **Not spam**, and run the check again. New accounts often start out in spam.
+   - It prints the provider it used, then `PASSED` when the reply is threaded and carries the reference code.
+   - It warns if a message landed in the spam folder. Yahoo shows this folder as **Spam**; over IMAP it is called `Bulk`. If that happens, open the account in Yahoo Mail, mark the message **Not spam**, and run the check again. New accounts often start out in spam.
 
-**Troubleshooting**
+The Yahoo servers are already set in `ai_workflows/integrations/email/config.py`:
+- SMTP: `smtp.mail.yahoo.com`, port 465, SSL.
+- IMAP: `imap.mail.yahoo.com`, port 993.
 
-- `Gmail rejected the login`: the app password is wrong or was revoked, or 2-Step Verification is off. Create a new app password.
-- `App passwords` page says the setting isn't available: 2-Step Verification is off, or the account is a Workspace account whose admin has disabled it.
-- Sending is slow or blocked: free accounts have daily limits. The demo sends a few hundred messages at most.
+## 5. Anthropic and Langfuse
 
-## 3. Langfuse Cloud (tracing)
+**Anthropic** (required for the AI steps):
+1. Sign in at <https://console.anthropic.com>, open **API keys**, and create a key.
+2. Put it in `ANTHROPIC_API_KEY`.
 
+Without a key the app still runs, but every AI step goes to a person instead of being guessed.
+
+**Langfuse Cloud** (optional tracing):
 1. Sign up at <https://cloud.langfuse.com> and create a project.
 2. In **Project settings → API keys**, create a key pair.
-3. Copy the public key and secret key into `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. Set `LANGFUSE_HOST` to the region shown in the URL (EU: `https://cloud.langfuse.com`, US: `https://us.cloud.langfuse.com`).
+3. Copy the keys into `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`.
+4. Set `LANGFUSE_HOST` to your region.
+5. Optional: copy the project ID from the project URL (`…/project/<id>/…`) into `LANGFUSE_PROJECT_ID`, so the UI can link to traces.
 
-## 4. Run
+## 6. Run the app
+
+### Option A: local processes (recommended for development)
+
+Use three terminals, each started at the repo root:
 
 ```bash
-docker compose up -d db          # PostgreSQL
-uv sync                          # Python packages for every workspace member
-uv run pytest                    # tests
+# 1. Database
+docker compose up -d db
+
+# 2. Backend API on http://localhost:8000 (interactive docs at /docs). Creates the tables on startup.
+uv run uvicorn backend.app.main:app --reload
+
+# 3. Frontend on http://localhost:5173
+cd frontend && nvm use 22 && npm run dev
 ```
 
-The backend, frontend, and simulator commands are added below as each part is built.
+Open <http://localhost:5173>.
+- The Vite dev server forwards `/api`, including WebSockets, to the backend on :8000. Set `BACKEND_URL` to point it elsewhere.
+- The status bar at the bottom shows:
+  - whether Claude is configured
+  - the email poller's state (hover to see the provider)
+  - the number of flights loaded
+  - the confidence threshold
+
+### Option B: everything in Docker
+
+```bash
+docker compose up --build     # db, backend on :8000, UI on http://localhost:5173 (nginx)
+```
+
+The backend container reads the same `.env`. Its database URL is switched to the `db` container automatically.
+
+### Stop and reset
+
+```bash
+docker compose down                                  # stop containers (data stays in a volume)
+uv run python -m backend.app.manage reset-db         # delete ALL app data and recreate tables (no migrations yet)
+```
+
+## 7. First run walkthrough
+
+1. **Load the transit table.**
+   1. On **Imports**, upload `data/Air_Freight_RFP_Mock_Data.xlsx` as *Transit table (flights)*.
+   2. Pick the *Transit Table* sheet, and confirm the column mapping if asked.
+
+   Once mapped, the flights load automatically (the status bar shows the count). Routing waits until a transit table is loaded, and any RFP that was waiting continues.
+2. **Start an RFP.** Use any one of these:
+   - **Real email:** send the sample sheet as an attachment to `APP_EMAIL` from any mailbox you own. It appears within `EMAIL_POLL_SECONDS`.
+   - **Simulator:** `uv run python -m scripts.simulator run shipper/new_rfp`
+   - **Upload:** on **Imports**, upload an RFP sheet and click *Start an RFP from this file*.
+3. **Work the checkpoints.** Wherever the run needs a person, the RFP page shows an amber **Needs you** card with the form for that step. The sidebar and status bar count everything waiting on you. In order, the steps are:
+   - new sender review
+   - column mapping
+   - requirement confirmation
+   - infeasible lanes
+   - **Checkpoint 1** (route plan)
+   - pricing review
+   - **Checkpoint 2** (quote)
+   - clarification or answer emails
+   - kickoff approval
+4. **Price the lanes.** After Checkpoint 1, the app emails the pricing team.
+   - Reply from the pricing mailbox, or run `uv run python -m scripts.simulator run pricing/with_reference`.
+   - For missing lanes, click **Send follow-up** or enter the prices by hand.
+5. **Send the quote and get a decision.**
+   1. Approve the quote at Checkpoint 2.
+   2. Reply to the quote as the shipper: from the mailbox that sent the RFP, or with `uv run python -m scripts.simulator run shipper/accept`.
+
+   On acceptance, the proposal is stored and a kickoff invite (`.ics`) is drafted for approval.
+6. **Watch the agents.** The **Agent orchestration** panel on the right shows every step live: the source it used, its reasoning and evidence, and its confidence against the threshold. Click a lane to filter to it, or open the full page for more filters.
+7. **Check the Inbox.** It shows every email with its label and reasoning. Label and link the *Needs review* emails by hand there.
+
+Sending email needs the app mailbox (step 4). Without it, a run pauses with an error at its first outgoing email, and the UI warns you before you approve a step that sends email.
+
+## 8. Simulator
+
+The simulator plays the pricing team, shippers, and other senders (Design.md §8.8).
+- Scenarios live in `scripts/simulator/scenarios/`. The pricing team's replies are in their own `pricing/` folder.
+- The backend must be running, because reference codes and prices are filled in from its data.
+
+```bash
+uv run python -m scripts.simulator list                                  # all scenarios and suites
+uv run python -m scripts.simulator run shipper/new_rfp                   # a new RFP from a test shipper
+uv run python -m scripts.simulator run pricing/missing_lane              # latest RFP awaiting pricing
+uv run python -m scripts.simulator run pricing/with_reference --rfp RFP-7K2M
+uv run python -m scripts.simulator run shipper/accept                    # latest RFP awaiting the shipper
+uv run python -m scripts.simulator run suites/several_rfps
+uv run python -m scripts.simulator run other/rfp_spf_fail --via inject   # SPF failure can only be injected
+uv run python -m scripts.simulator run pricing/unusual_unit --dry-run    # print, don't send
+```
+
+How each kind of scenario is sent:
+- **Pricing scenarios:**
+  - With `PRICING_EMAIL_PASSWORD` set, they are sent from the pricing mailbox (`--via email`, or the default `--via auto`). The app picks them up on its next poll.
+  - Without the password, they are injected.
+  - Either way, `PRICING_EMAIL` must be set, because pricing replies are only trusted from that address.
+- **Shipper and other scenarios:**
+  - They are always injected through the backend's dev-only `POST /dev/inject-email`, which needs `DEV_EMAIL_INJECTION=true`.
+  - They have no mailbox in `.env`, because the app discovers shippers from its inbox.
+  - A shipper reply is injected from the address the RFP came from, so it links to the proposal.
+- **Testing a real shipper:** email an RFP sheet to the app inbox from any account you own, then reply to the quote from that same account.
+
+**Adding a scenario:**
+1. Copy a scenario file in the right folder.
+2. Keep its layout:
+   - header lines: `description`, `from`, `subject`, `needs`, and optionally `attachment`, `address`, `spf`/`dkim`/`dmarc`/`spam`
+   - a `---` line
+   - the body
+
+Placeholders such as `{{rfp_ref}}`, `{{proposal_ref}}`, `{{lane_prices}}`, and `{{lane_prices_missing_last}}` are filled in from the running app.
+
+## 9. Tests, linting, and CI
+
+```bash
+uv run pytest                                   # Python tests (SQLite, fake Claude, fake mailbox; no network)
+cd frontend && npm test                         # frontend unit tests
+cd frontend && npm run build                    # type check + production build
+```
+
+**Linters run automatically before every commit**, through [pre-commit](https://pre-commit.com) (installed in step 2). They check staged files and fix what they can:
+
+| Language | Tools |
+|---|---|
+| Python (`models/`, `ai_workflows/`, `backend/`, `scripts/`) | ruff (lint + format), mypy (types) |
+| TypeScript / React (`frontend/`) | Prettier, ESLint (typescript-eslint, react-hooks), tsc |
+| Everything | trailing whitespace, end of file, YAML/TOML/JSON syntax, merge markers, large files, private keys |
+
+- If a hook fixes a file, the commit stops so you can review the change and stage it again.
+- To run every hook by hand: `uv run pre-commit run --all-files`.
+- The frontend hooks need Node 22. If your default Node is older, they switch to 22 through nvm.
+
+**CI** (`.github/workflows/ci.yml`) runs on every push and pull request to `main`, in three jobs:
+1. the pre-commit hooks on all files
+2. the Python tests
+3. the frontend type check, lint, format check, tests, and build
+
+## 10. Switching email provider
+
+Provider details live in one file, `ai_workflows/integrations/email/config.py`. The rest of the app uses plain SMTP and IMAP, so switching provider is a `.env` change:
+
+1. Set `EMAIL_PROVIDER` to a preset: `yahoo`, `gmail`, `aol`, `icloud`, `zoho`, or `fastmail`.
+2. Put the new accounts' addresses and app passwords in `APP_EMAIL`, `APP_EMAIL_PASSWORD`, `PRICING_EMAIL`, and `PRICING_EMAIL_PASSWORD`.
+3. Restart the backend.
+4. Run `uv run python -m scripts.simulator.roundtrip`.
+
+For a provider without a preset, set `EMAIL_PROVIDER=custom` and give the servers:
+
+```dotenv
+EMAIL_PROVIDER=custom
+EMAIL_SMTP_HOST=smtp.example.com
+EMAIL_SMTP_PORT=465
+EMAIL_SMTP_SECURITY=ssl        # ssl (usually port 465) or starttls (usually port 587)
+EMAIL_IMAP_HOST=imap.example.com
+EMAIL_IMAP_PORT=993
+# EMAIL_SPAM_FOLDER=Junk       # optional; normally found from the server's \Junk folder flag
+```
+
+- These overrides also work on top of a preset, for example `EMAIL_SMTP_PORT=587` with `EMAIL_SMTP_SECURITY=starttls` for Yahoo.
+- To add a permanent preset, add one line to `PRESETS` in `config.py`.
+- Providers that allow only OAuth logins, such as Outlook.com and Microsoft 365, would need a token flow that isn't built yet (Design.md §8.9).
+
+## 11. Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `Yahoo Mail rejected the login` | Use an **app password**, not your normal password. Generate a new one if it was revoked. |
+| Status bar shows `Email poller: disabled` | `APP_EMAIL` or `APP_EMAIL_PASSWORD` is empty, or the provider settings are invalid (hover for the reason). Fix `.env`, then restart the backend. |
+| Status bar shows `Email poller: stopped` | The mail server refused the connection. The red step in the orchestration panel has the message. Fix the cause, then restart the backend. |
+| A run stopped at a step that sends email | The app mailbox isn't configured, or sending failed. Fix it, then click **Retry** on the RFP page. |
+| Emails land in spam | Common for new accounts. Mark them **Not spam** in Yahoo Mail; the round-trip check reports it. |
+| Every AI step goes to a person | `ANTHROPIC_API_KEY` is missing or invalid; the status bar says `No ANTHROPIC_API_KEY`. |
+| Database errors such as `relation … does not exist` after pulling | `uv run python -m backend.app.manage reset-db` |
+| ESLint crashes in the commit hook | Node is older than 22: run `nvm install 22`. |
+| Simulator says `Can't reach the backend` | Start the backend first (section 6). |

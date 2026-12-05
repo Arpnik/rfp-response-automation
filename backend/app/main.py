@@ -11,7 +11,7 @@ from ai_workflows.observability import events
 from ai_workflows.persistence.db import init_db
 from backend.app.poller import poller
 from backend.app.realtime.hub import hub
-from backend.app.routes import imports, inbox, rfps, settings, shippers, steps
+from backend.app.routes import dev, imports, inbox, rfps, settings, shippers, steps
 from backend.app.services import runtime
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -32,8 +32,16 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(title="RFP Response Automation", version="0.1.0", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
-    for r in (imports.router, inbox.router, settings.router, settings.config_router, rfps.router, shippers.router,
-              steps.router):
+    for r in (
+        imports.router,
+        inbox.router,
+        settings.router,
+        settings.config_router,
+        rfps.router,
+        shippers.router,
+        steps.router,
+        dev.router,
+    ):
         app.include_router(r)
 
     @app.get("/health")

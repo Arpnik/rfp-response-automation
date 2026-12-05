@@ -5,8 +5,11 @@ from models.domain.email import AttachmentData, OutboundEmail
 
 def test_build_and_parse_roundtrip():
     out = OutboundEmail(
-        to="pricing@example.com", subject="[RFP-7Q2K-L03] Pricing request", body="Hello\n\nReference: RFP-7Q2K-L03",
-        in_reply_to="<abc@x>", reference_headers={"X-RFP-Ref": "RFP-7Q2K-L03"},
+        to="pricing@example.com",
+        subject="[RFP-7Q2K-L03] Pricing request",
+        body="Hello\n\nReference: RFP-7Q2K-L03",
+        in_reply_to="<abc@x>",
+        reference_headers={"X-RFP-Ref": "RFP-7Q2K-L03"},
         attachments=[AttachmentData(file_name="lanes.csv", content_type="text/csv", content=b"a,b\n1,2\n")],
     )
     msg = build_message("app@example.com", out, "RFP Team")

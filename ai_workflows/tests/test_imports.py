@@ -47,8 +47,14 @@ def test_renamed_and_reordered_headers_csv():
     assert m.mapping["From"] == "origin" and m.mapping["To"] == "destination"
     assert m.mapping["Weight (tonnes)"] == "tons" and m.mapping["Max TT (days)"] == "max_transit_days"
     rows, _ = validate_rows(sheet.headers, sheet.rows, m.mapping, RFP)
-    assert rows[0] == {"source_row": 2, "origin": "JFK", "destination": "CDG", "tons": 5.5,
-                       "max_transit_days": 10, "requirements_text": "fragile items"}
+    assert rows[0] == {
+        "source_row": 2,
+        "origin": "JFK",
+        "destination": "CDG",
+        "tons": 5.5,
+        "max_transit_days": 10,
+        "requirements_text": "fragile items",
+    }
 
 
 def test_unknown_headers_left_for_llm():
@@ -58,8 +64,12 @@ def test_unknown_headers_left_for_llm():
 
 
 def test_low_confidence_and_duplicates_flagged():
-    probs = mapping_problems({"A": "origin", "B": "origin", "C": "destination", "D": "tons", "E": "max_transit_days"},
-                             {"A": 1, "B": 1, "C": 0.5, "D": 1, "E": 1}, 0.85, RFP)
+    probs = mapping_problems(
+        {"A": "origin", "B": "origin", "C": "destination", "D": "tons", "E": "max_transit_days"},
+        {"A": 1, "B": 1, "C": 0.5, "D": 1, "E": 1},
+        0.85,
+        RFP,
+    )
     assert any("both" in p for p in probs) and any("below" in p for p in probs)
 
 

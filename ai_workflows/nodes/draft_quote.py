@@ -6,6 +6,7 @@ from ai_workflows.nodes._proposal import fallback_quote, lane_facts
 from ai_workflows.nodes.parse_pricing_replies import save_price
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
+from ai_workflows.persistence.repo import need, one
 from models.db.tables import Proposal, Rfp
 from models.domain.enums import Actor, CheckpointType, ProposalStatus, RfpStatus
 from models.llm.outputs import QuoteDraft
@@ -14,24 +15,38 @@ from models.workflow.state import RfpWorkflowState
 
 def draft_quote(state: RfpWorkflowState) -> dict:
     with session_scope() as s:
-        rfp = s.get(Rfp, state.rfp_id)
+        rfp = one(s, Rfp, state.rfp_id)
         facts = lane_facts(s, state.rfp_id)
         contact, subject = rfp.sender_name, rfp.subject
     llm_facts = [{k: v for k, v in f.items() if k not in ("lane_id", "route_id")} for f in facts]
-    res = structured_call("quote_draft", QuoteDraft,
-                          {"proposal_ref": state.proposal_ref, "contact": contact or "unknown",
-                           "rfp_subject": subject, "lanes": llm_facts},
-                          node="draft_quote", action="llm_draft", source_ref=f"proposal:{state.proposal_ref}",
-                          thread_ref=state.rfp_ref)
+    res = structured_call(
+        "quote_draft",
+        QuoteDraft,
+        {
+            "proposal_ref": state.proposal_ref,
+            "contact": contact or "unknown",
+            "rfp_subject": subject,
+            "lanes": llm_facts,
+        },
+        node="draft_quote",
+        action="llm_draft",
+        source_ref=f"proposal:{state.proposal_ref}",
+        thread_ref=state.rfp_ref,
+    )
     if res.output:
         q_subject, q_body = res.output.subject, res.output.body
     else:
-        q_subject, q_body = fallback_quote(state.proposal_ref, contact, facts)
-        record_step("draft_quote", "fallback_template", source_ref=f"proposal:{state.proposal_ref}",
-                    thread_ref=state.rfp_ref, reasoning="LLM drafting failed; used the plain template so the "
-                                                        "reviewer still has a complete draft to edit.")
+        q_subject, q_body = fallback_quote(need(state.proposal_ref, "proposal ref"), contact, facts)
+        record_step(
+            "draft_quote",
+            "fallback_template",
+            source_ref=f"proposal:{state.proposal_ref}",
+            thread_ref=state.rfp_ref,
+            reasoning="LLM drafting failed; used the plain template so the "
+            "reviewer still has a complete draft to edit.",
+        )
     with session_scope() as s:
-        p = s.get(Proposal, state.proposal_id)
+        p = one(s, Proposal, state.proposal_id)
         p.subject, p.body, p.status = q_subject, q_body, ProposalStatus.PENDING_APPROVAL
     return {}
 
@@ -41,39 +56,76 @@ def quote_approval(state: RfpWorkflowState) -> dict:
     payload = resuming(state, CheckpointType.QUOTE_APPROVAL)
     if payload is None:
         with session_scope() as s:
-            p = s.get(Proposal, state.proposal_id)
-            payload = {"proposal_id": p.id, "proposal_ref": p.proposal_ref, "subject": p.subject, "body": p.body,
-                       "lanes": lane_facts(s, state.rfp_id)}
-    decision = wait_for_human(state, CheckpointType.QUOTE_APPROVAL, payload, node="quote_approval",
-                              reasoning="The drafted quote is ready for review.")
+            p = one(s, Proposal, state.proposal_id)
+            payload = {
+                "proposal_id": p.id,
+                "proposal_ref": p.proposal_ref,
+                "subject": p.subject,
+                "body": p.body,
+                "lanes": lane_facts(s, state.rfp_id),
+            }
+    decision = wait_for_human(
+        state,
+        CheckpointType.QUOTE_APPROVAL,
+        payload,
+        node="quote_approval",
+        reasoning="The drafted quote is ready for review.",
+    )
     reviewer = decision.get("_decided_by") or "reviewer"
     action = decision.get("action", "approve")
     if action == "reject":
         with session_scope() as s:
-            s.get(Rfp, state.rfp_id).status = RfpStatus.CLOSED
-            s.get(Proposal, state.proposal_id).status = ProposalStatus.DRAFT
-        record_step("quote_approval", "human_reject", actor=Actor.HUMAN, source_ref=f"human:{reviewer}",
-                    thread_ref=state.rfp_ref, reasoning=decision.get("notes") or "Reviewer rejected the quote.")
+            one(s, Rfp, state.rfp_id).status = RfpStatus.CLOSED
+            one(s, Proposal, state.proposal_id).status = ProposalStatus.DRAFT
+        record_step(
+            "quote_approval",
+            "human_reject",
+            actor=Actor.HUMAN,
+            source_ref=f"human:{reviewer}",
+            thread_ref=state.rfp_ref,
+            reasoning=decision.get("notes") or "Reviewer rejected the quote.",
+        )
         return {"branch": "end", "outcome": "quote_rejected"}
     prices = decision.get("prices") or {}
     for lane_id, price in prices.items():
-        save_price(int(lane_id), price=float(price), currency="USD", unclear=False, reason=None,
-                   raw_text=f"Edited at Checkpoint 2 by {reviewer}", method="human", confidence=1.0, email_id=None)
+        save_price(
+            int(lane_id),
+            price=float(price),
+            currency="USD",
+            unclear=False,
+            reason=None,
+            raw_text=f"Edited at Checkpoint 2 by {reviewer}",
+            method="human",
+            confidence=1.0,
+            email_id=None,
+        )
     if action == "redraft" or prices:
-        record_step("quote_approval", "human_redraft", actor=Actor.HUMAN, source_ref=f"human:{reviewer}",
-                    thread_ref=state.rfp_ref,
-                    reasoning=f"{reviewer} changed {len(prices)} price(s)" if prices else f"{reviewer} asked for a "
-                              f"new draft. The quote is redrafted so the text matches the prices.",
-                    output={"prices": prices})
+        record_step(
+            "quote_approval",
+            "human_redraft",
+            actor=Actor.HUMAN,
+            source_ref=f"human:{reviewer}",
+            thread_ref=state.rfp_ref,
+            reasoning=f"{reviewer} changed {len(prices)} price(s)"
+            if prices
+            else f"{reviewer} asked for a new draft. The quote is redrafted so the text matches the prices.",
+            output={"prices": prices},
+        )
         return {"branch": "redraft"}
     with session_scope() as s:
-        p = s.get(Proposal, state.proposal_id)
+        p = one(s, Proposal, state.proposal_id)
         if decision.get("subject"):
             p.subject = decision["subject"]
         if decision.get("body"):
             p.body = decision["body"]
-    record_step("quote_approval", "human_approve", actor=Actor.HUMAN, source_ref=f"human:{reviewer}",
-                thread_ref=state.rfp_ref,
-                reasoning=decision.get("notes") or f"{reviewer} approved the quote"
-                          + (" with edits." if decision.get("body") or decision.get("subject") else "."))
+    record_step(
+        "quote_approval",
+        "human_approve",
+        actor=Actor.HUMAN,
+        source_ref=f"human:{reviewer}",
+        thread_ref=state.rfp_ref,
+        reasoning=decision.get("notes")
+        or f"{reviewer} approved the quote"
+        + (" with edits." if decision.get("body") or decision.get("subject") else "."),
+    )
     return {"branch": "send"}

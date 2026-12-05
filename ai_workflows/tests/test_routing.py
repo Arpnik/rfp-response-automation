@@ -93,6 +93,7 @@ def test_no_cycles():
 
 # --- Against the client's transit table ---
 
+
 def test_transit_table_loads(table):
     assert len(table) == 100
 

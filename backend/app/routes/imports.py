@@ -27,15 +27,20 @@ def _finish(job: ImportJob) -> ImportJobResponse:
 
 
 @router.post("", response_model=ImportJobResponse)
-async def upload(file: UploadFile = File(...), dataset: ImportDataset = Form(...), sheet: str | None = Form(None),
-                 uploaded_by: str = Form("RFP Response Team")) -> ImportJobResponse:
+async def upload(
+    file: UploadFile = File(...),
+    dataset: ImportDataset = Form(...),
+    sheet: str | None = Form(None),
+    uploaded_by: str = Form("RFP Response Team"),
+) -> ImportJobResponse:
     req = ImportFileRequest(dataset=dataset, sheet=sheet or None, uploaded_by=uploaded_by)
     content = await file.read()
     if not content:
         raise HTTPException(400, "The file is empty.")
     source = ImportSource.TRANSIT_TABLE if req.dataset == ImportDataset.TRANSIT_TABLE else ImportSource.UPLOAD
-    job = create_import(content, file.filename or "upload", req.dataset, source, source_ref=f"upload:{req.uploaded_by}",
-                        sheet=req.sheet)
+    job = create_import(
+        content, file.filename or "upload", req.dataset, source, source_ref=f"upload:{req.uploaded_by}", sheet=req.sheet
+    )
     return _finish(job)
 
 
@@ -54,7 +59,9 @@ def get_import(import_id: int, s: Session = Depends(get_session)) -> ImportJobRe
 
 
 @router.post("/{import_id}/mapping/decision", response_model=ImportJobResponse)
-def mapping_decision(import_id: int, req: MappingDecisionRequest, s: Session = Depends(get_session)) -> ImportJobResponse:
+def mapping_decision(
+    import_id: int, req: MappingDecisionRequest, s: Session = Depends(get_session)
+) -> ImportJobResponse:
     job = s.get(ImportJob, import_id)
     if job is None:
         raise HTTPException(404, "Import not found")

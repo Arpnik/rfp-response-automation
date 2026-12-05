@@ -52,7 +52,9 @@ def read_sheet(content: bytes, file_name: str, sheet_name: str | None = None) ->
     df = df.dropna(how="all").dropna(axis=1, how="all")
     if df.empty:
         return SheetData(sheet_name, [], [])
-    headers = [str(h).strip() if h is not None and not (isinstance(h, float) and pd.isna(h)) else f"column_{i+1}"
-               for i, h in enumerate(df.iloc[0].tolist())]
+    headers = [
+        str(h).strip() if h is not None and not (isinstance(h, float) and pd.isna(h)) else f"column_{i + 1}"
+        for i, h in enumerate(df.iloc[0].tolist())
+    ]
     rows = [[_clean(v) for v in r] for r in df.iloc[1:].itertuples(index=False, name=None)]
     return SheetData(sheet_name, headers, rows)

@@ -33,14 +33,26 @@ def send_pricing_requests(state: RfpWorkflowState) -> dict:
         return {}
     body = INTRO + lane_table_text(rows) + "\n\nThank you,\nRFP Response Team"
     msg = send_app_email(
-        OutboundEmail(to=get_settings().pricing_email, subject=f"Pricing request: {len(rows)} lane(s)", body=body,
-                      attachments=[lane_csv(rows, f"{state.rfp_ref}_pricing_request.csv")]),
-        reference=state.rfp_ref, thread_ref=state.rfp_ref, node="send_pricing_requests",
-        reasoning=f"Checkpoint 1 approved; one pricing request for {len(rows)} lane(s), each with its lane "
-                  f"reference.")
+        OutboundEmail(
+            to=get_settings().pricing_email,
+            subject=f"Pricing request: {len(rows)} lane(s)",
+            body=body,
+            attachments=[lane_csv(rows, f"{state.rfp_ref}_pricing_request.csv")],
+        ),
+        reference=state.rfp_ref,
+        thread_ref=state.rfp_ref,
+        node="send_pricing_requests",
+        reasoning=f"Checkpoint 1 approved; one pricing request for {len(rows)} lane(s), each with its lane reference.",
+    )
     with session_scope() as s:
         for ln in lanes:
-            s.add(PricingRequest(lane_id=ln.id, sent_at=now(), message_id=msg.message_id,
-                                 body=lane_table_text([r for r in rows if r["lane_reference"] == ln.lane_ref])))
+            s.add(
+                PricingRequest(
+                    lane_id=ln.id,
+                    sent_at=now(),
+                    message_id=msg.message_id,
+                    body=lane_table_text([r for r in rows if r["lane_reference"] == ln.lane_ref]),
+                )
+            )
     set_rfp(state.rfp_id, status=RfpStatus.AWAITING_PRICING)
     return {"outgoing_message_ids": [*state.outgoing_message_ids, msg.message_id]}

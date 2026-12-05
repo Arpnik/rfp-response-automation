@@ -7,13 +7,18 @@ from sqlmodel import Session, col, func, select
 from ai_workflows.graphs.decisions import CheckpointError
 from ai_workflows.nodes.kickoff_and_persist import send_kickoff_invite
 from ai_workflows.observability.steps import record_step
-from ai_workflows.persistence.repo import lanes_for, proposal_for, rfp_by_ref
+from ai_workflows.persistence.repo import lanes_for, one, proposal_for, rfp_by_ref
 from ai_workflows.tools.references.codes import new_rfp_ref
 from backend.app.persistence.session import get_session
 from backend.app.services import runtime
 from backend.app.services.checkpoints import decide_checkpoint
 from backend.app.services.views import (
-    checkpoint_view, lane_detail, lane_summary, pricing_summary, proposal_view, rfp_view,
+    checkpoint_view,
+    lane_detail,
+    lane_summary,
+    pricing_summary,
+    proposal_view,
+    rfp_view,
 )
 from models.api.request.checkpoint_decision import CheckpointDecisionRequest
 from models.api.request.ingest_rfp import IngestRfpRequest
@@ -52,13 +57,27 @@ def start_rfp(req: IngestRfpRequest, s: Session = Depends(get_session)) -> RfpRe
     if s.exec(select(Rfp).where(Rfp.import_job_id == job.id)).first():
         raise HTTPException(409, "An RFP already uses this import.")
     ref = new_rfp_ref(lambda r: s.exec(select(Rfp).where(Rfp.rfp_ref == r)).first() is not None)
-    rfp = Rfp(rfp_ref=ref, sender_address=req.sender_address.lower(), sender_name=req.sender_name,
-              subject=req.subject, raw_text=req.notes, import_job_id=job.id, status=RfpStatus.RECEIVED)
+    rfp = Rfp(
+        rfp_ref=ref,
+        sender_address=req.sender_address.lower(),
+        sender_name=req.sender_name,
+        subject=req.subject,
+        raw_text=req.notes,
+        import_job_id=job.id,
+        status=RfpStatus.RECEIVED,
+    )
     s.add(rfp)
     s.commit()
     s.refresh(rfp)
-    record_step("ingest", "create_rfp", actor=Actor.HUMAN, source_ref=f"file:{job.file_name}", thread_ref=ref,
-                import_job_id=job.id, reasoning=f"RFP {ref} created from an uploaded file for {req.sender_address}.")
+    record_step(
+        "ingest",
+        "create_rfp",
+        actor=Actor.HUMAN,
+        source_ref=f"file:{job.file_name}",
+        thread_ref=ref,
+        import_job_id=job.id,
+        reasoning=f"RFP {ref} created from an uploaded file for {req.sender_address}.",
+    )
     runtime.submit(runtime.runner().start, ref, rfp.id)
     return rfp_view(s, rfp)
 
@@ -79,10 +98,15 @@ def get_rfp(rfp_ref: str, s: Session = Depends(get_session)) -> RfpDetailRespons
     cps = s.exec(select(Checkpoint).where(Checkpoint.rfp_id == rfp.id).order_by(col(Checkpoint.id).desc())).all()
     prop = proposal_for(s, rfp.id)
     return RfpDetailResponse(
-        rfp=rfp_view(s, rfp), raw_text=rfp.raw_text, lanes=[lane_summary(s, ln) for ln in lanes_for(s, rfp.id)],
+        rfp=rfp_view(s, rfp),
+        raw_text=rfp.raw_text,
+        lanes=[lane_summary(s, ln) for ln in lanes_for(s, rfp.id)],
         checkpoints=[checkpoint_view(c, rfp.rfp_ref) for c in cps],
-        proposal=proposal_view(s, prop) if prop else None, pricing=pricing_summary(s, rfp.id),
-        import_job_id=rfp.import_job_id, graph=runtime.runner().status(rfp.rfp_ref))
+        proposal=proposal_view(s, prop) if prop else None,
+        pricing=pricing_summary(s, rfp.id),
+        import_job_id=rfp.import_job_id,
+        graph=runtime.runner().status(rfp.rfp_ref),
+    )
 
 
 @router.get("/{rfp_ref}/lanes/{lane_ref}", response_model=LaneDetailResponse)
@@ -95,14 +119,15 @@ def get_lane(rfp_ref: str, lane_ref: str, s: Session = Depends(get_session)) -> 
 
 
 @router.post("/{rfp_ref}/checkpoints/{checkpoint_id}/decision", response_model=CheckpointResponse)
-def checkpoint_decision(rfp_ref: str, checkpoint_id: int, req: CheckpointDecisionRequest,
-                        s: Session = Depends(get_session)) -> CheckpointResponse:
+def checkpoint_decision(
+    rfp_ref: str, checkpoint_id: int, req: CheckpointDecisionRequest, s: Session = Depends(get_session)
+) -> CheckpointResponse:
     try:
         decide_checkpoint(rfp_ref, checkpoint_id, req.status, req.decision, req.reviewer, req.notes)
     except CheckpointError as e:
         raise HTTPException(409, str(e)) from e
     s.expire_all()
-    return checkpoint_view(s.get(Checkpoint, checkpoint_id), rfp_ref)
+    return checkpoint_view(one(s, Checkpoint, checkpoint_id), rfp_ref)
 
 
 @router.get("/{rfp_ref}/proposal", response_model=ProposalResponse)
@@ -114,10 +139,17 @@ def get_proposal(rfp_ref: str, s: Session = Depends(get_session)) -> ProposalRes
 
 
 @router.post("/{rfp_ref}/shipper/decision", response_model=ShipperDecisionResponse)
-def shipper_decision(rfp_ref: str, req: ShipperDecisionRequest, s: Session = Depends(get_session)) -> ShipperDecisionResponse:
+def shipper_decision(
+    rfp_ref: str, req: ShipperDecisionRequest, s: Session = Depends(get_session)
+) -> ShipperDecisionResponse:
     rfp = _rfp(s, rfp_ref)
-    cp = s.exec(select(Checkpoint).where(Checkpoint.rfp_id == rfp.id, Checkpoint.type == CheckpointType.SHIPPER_REVIEW,
-                                         Checkpoint.status == CheckpointStatus.PENDING)).first()
+    cp = s.exec(
+        select(Checkpoint).where(
+            Checkpoint.rfp_id == rfp.id,
+            Checkpoint.type == CheckpointType.SHIPPER_REVIEW,
+            Checkpoint.status == CheckpointStatus.PENDING,
+        )
+    ).first()
     if cp is None:
         raise HTTPException(409, "No new-shipper review is pending for this RFP.")
     if req.action == "link" and not req.shipper_id:
@@ -132,7 +164,7 @@ def rfp_steps(rfp_ref: str, lane_ref: str | None = None, s: Session = Depends(ge
     q = select(AgentStepRow).where(AgentStepRow.thread_ref == rfp_ref)
     if lane_ref:
         q = q.where(AgentStepRow.lane_ref == lane_ref)
-    rows = s.exec(q.order_by(AgentStepRow.id)).all()
+    rows = s.exec(q.order_by(col(AgentStepRow.id))).all()
     return AgentStepListResponse(items=[AgentStep.model_validate(r, from_attributes=True) for r in rows])
 
 
@@ -145,25 +177,44 @@ def rfp_action(rfp_ref: str, req: RfpActionRequest, s: Session = Depends(get_ses
         return {"accepted": True}
     if not any(w.get("waiting") == "pricing_reply" for w in r.waiting_for(rfp_ref)):
         raise HTTPException(409, "This RFP isn't waiting for pricing.")
-    record_step("api", req.action, actor=Actor.HUMAN, source_ref=f"human:{req.reviewer}", thread_ref=rfp_ref,
-                reasoning=f"{req.reviewer} asked to {req.action.replace('_', ' ')}.")
+    record_step(
+        "api",
+        req.action,
+        actor=Actor.HUMAN,
+        source_ref=f"human:{req.reviewer}",
+        thread_ref=rfp_ref,
+        reasoning=f"{req.reviewer} asked to {req.action.replace('_', ' ')}.",
+    )
     runtime.submit(r.resume_if_waiting, rfp_ref, "pricing_reply", {"action": req.action})
     return {"accepted": True}
 
 
 @router.put("/{rfp_ref}/kickoff", response_model=ProposalResponse)
-def reschedule_kickoff(rfp_ref: str, req: KickoffRescheduleRequest, s: Session = Depends(get_session)) -> ProposalResponse:
+def reschedule_kickoff(
+    rfp_ref: str, req: KickoffRescheduleRequest, s: Session = Depends(get_session)
+) -> ProposalResponse:
     rfp = _rfp(s, rfp_ref)
     p = proposal_for(s, rfp.id)
     if p is None or s.exec(select(KickoffMeeting).where(KickoffMeeting.proposal_id == p.id)).first() is None:
         raise HTTPException(409, "No kickoff meeting yet.")
-    if s.exec(select(Checkpoint).where(Checkpoint.rfp_id == rfp.id, Checkpoint.type == CheckpointType.KICKOFF_APPROVAL,
-                                       Checkpoint.status == CheckpointStatus.PENDING)).first():
+    if s.exec(
+        select(Checkpoint).where(
+            Checkpoint.rfp_id == rfp.id,
+            Checkpoint.type == CheckpointType.KICKOFF_APPROVAL,
+            Checkpoint.status == CheckpointStatus.PENDING,
+        )
+    ).first():
         raise HTTPException(409, "Use the pending kickoff approval to set the first time.")
     send_kickoff_invite(rfp.id, p.id, req.reviewer, req.scheduled_for)
-    record_step("api", "reschedule_kickoff", actor=Actor.HUMAN, source_ref=f"human:{req.reviewer}",
-                thread_ref=rfp_ref, reasoning=f"{req.reviewer} moved the kickoff to {req.scheduled_for.isoformat()} "
-                                              f"and an updated invite was sent.")
+    record_step(
+        "api",
+        "reschedule_kickoff",
+        actor=Actor.HUMAN,
+        source_ref=f"human:{req.reviewer}",
+        thread_ref=rfp_ref,
+        reasoning=f"{req.reviewer} moved the kickoff to {req.scheduled_for.isoformat()} "
+        f"and an updated invite was sent.",
+    )
     s.expire_all()
     return proposal_view(s, p)
 
@@ -172,6 +223,6 @@ def reschedule_kickoff(rfp_ref: str, req: KickoffRescheduleRequest, s: Session =
 def kickoff_ics(rfp_ref: str, s: Session = Depends(get_session)):
     p = proposal_for(s, _rfp(s, rfp_ref).id)
     m = s.exec(select(KickoffMeeting).where(KickoffMeeting.proposal_id == p.id)).first() if p else None
-    if m is None:
+    if p is None or m is None:
         raise HTTPException(404, "No kickoff meeting")
     return FileResponse(m.ics_ref, filename=f"{p.proposal_ref}_kickoff.ics", media_type="text/calendar")

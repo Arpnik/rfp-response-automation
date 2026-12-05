@@ -3,7 +3,7 @@
 import contextvars
 import logging
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from typing import Any
 
@@ -44,10 +44,8 @@ def trace_run(name: str, session_id: str | None, metadata: dict[str, Any] | None
     finally:
         _current_trace.reset(token)
         if lf is not None:
-            try:
+            with suppress(Exception):
                 lf.flush()
-            except Exception:
-                pass
 
 
 def current_trace_id() -> str | None:
@@ -55,8 +53,9 @@ def current_trace_id() -> str | None:
     return getattr(t, "id", None) if t is not None else None
 
 
-def emit_span(name: str, *, input: Any = None, output: Any = None, metadata: dict[str, Any] | None = None,
-              level: str = "DEFAULT") -> None:
+def emit_span(
+    name: str, *, input: Any = None, output: Any = None, metadata: dict[str, Any] | None = None, level: str = "DEFAULT"
+) -> None:
     t = _current_trace.get()
     if t is None:
         return
@@ -66,13 +65,28 @@ def emit_span(name: str, *, input: Any = None, output: Any = None, metadata: dic
         log.debug("Langfuse span failed: %s", e)
 
 
-def emit_generation(name: str, *, model: str, model_parameters: dict[str, Any], input: Any, output: Any,
-                    usage: dict[str, int] | None = None, metadata: dict[str, Any] | None = None) -> None:
+def emit_generation(
+    name: str,
+    *,
+    model: str,
+    model_parameters: dict[str, Any],
+    input: Any,
+    output: Any,
+    usage: dict[str, int] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> None:
     t = _current_trace.get()
     if t is None:
         return
     try:
-        t.generation(name=name, model=model, model_parameters=model_parameters, input=input, output=output,
-                     usage=usage, metadata=metadata or {}).end()
+        t.generation(
+            name=name,
+            model=model,
+            model_parameters=model_parameters,
+            input=input,
+            output=output,
+            usage=usage,
+            metadata=metadata or {},
+        ).end()
     except Exception as e:
         log.debug("Langfuse generation failed: %s", e)

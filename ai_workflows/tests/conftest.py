@@ -12,9 +12,15 @@ APP, PRICING = "app@carrier.test", "pricing@carrier.test"
 @pytest.fixture(autouse=True)
 def sqlite_db(tmp_path, monkeypatch):
     """Every test gets a fresh SQLite database, temp storage, test addresses, and no real LLM or email."""
-    for k, v in {"APP_EMAIL": APP, "PRICING_EMAIL": PRICING, "STORAGE_DIR": str(tmp_path / "storage"),
-                 "LANGFUSE_PUBLIC_KEY": "", "LANGFUSE_SECRET_KEY": "", "TRIAGE_MIN_CONFIDENCE": "0.85",
-                 "DATABASE_URL": f"sqlite:///{tmp_path / 'test.db'}"}.items():
+    for k, v in {
+        "APP_EMAIL": APP,
+        "PRICING_EMAIL": PRICING,
+        "STORAGE_DIR": str(tmp_path / "storage"),
+        "LANGFUSE_PUBLIC_KEY": "",
+        "LANGFUSE_SECRET_KEY": "",
+        "TRIAGE_MIN_CONFIDENCE": "0.85",
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'test.db'}",
+    }.items():
         monkeypatch.setenv(k, v)
     get_settings.cache_clear()
     engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}", connect_args={"check_same_thread": False})

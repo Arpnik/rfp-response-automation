@@ -11,13 +11,20 @@ def await_pricing_replies(state: RfpWorkflowState) -> dict:
     with session_scope() as s:
         priced, missing, unclear = pricing_status(s, state.rfp_id)
     email, cmd = wait_for_email(
-        state, EmailLabel.PRICING_REPLY, node="await_pricing_replies", waiting_on="pricing",
+        state,
+        EmailLabel.PRICING_REPLY,
+        node="await_pricing_replies",
+        waiting_on="pricing",
         status=RfpStatus.AWAITING_PRICING,
         reasoning=f"Waiting for the pricing team: {len(priced)} lane(s) priced, {len(missing)} missing, "
-                  f"{len(unclear)} unclear. Partial replies are accepted; a reviewer can send a follow-up.")
+        f"{len(unclear)} unclear. Partial replies are accepted; a reviewer can send a follow-up.",
+    )
     if email is not None:
-        return {"pending_pricing_email_id": email.id,
-                "incoming_message_ids": [*state.incoming_message_ids, email.message_id], "branch": "parse"}
+        return {
+            "pending_pricing_email_id": email.id,
+            "incoming_message_ids": [*state.incoming_message_ids, email.message_id],
+            "branch": "parse",
+        }
     if cmd.get("action") == "send_followup":
         return {"branch": "followup"}
     return {"branch": "pricing_review"}

@@ -10,7 +10,7 @@ from langgraph.types import interrupt
 
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
-from ai_workflows.persistence.repo import get_or_create_checkpoint, next_queued_email, open_checkpoint
+from ai_workflows.persistence.repo import get_or_create_checkpoint, next_queued_email, one, open_checkpoint
 from models.db.tables import Checkpoint, EmailMessage, Rfp
 from models.domain.enums import CheckpointStatus, StepStatus
 from models.workflow.state import RfpWorkflowState
@@ -32,7 +32,7 @@ HUMAN_ACTION = {
 
 def set_rfp(rfp_id: int, **fields: Any) -> None:
     with session_scope() as s:
-        rfp = s.get(Rfp, rfp_id)
+        rfp = one(s, Rfp, rfp_id)
         for k, v in fields.items():
             setattr(rfp, k, v)
 
@@ -50,35 +50,48 @@ def consume_if_open(state: RfpWorkflowState, cp_type: str) -> None:
         cp = open_checkpoint(s, state.rfp_id, cp_type)
         if cp is not None and cp.status != CheckpointStatus.PENDING:
             cp.consumed = True
-            rfp = s.get(Rfp, state.rfp_id)
+            rfp = one(s, Rfp, state.rfp_id)
             rfp.current_checkpoint = None
             rfp.waiting_on = None
 
 
-def wait_for_human(state: RfpWorkflowState, cp_type: str, payload: dict[str, Any], *, node: str,
-                   reasoning: str, lane_ref: str | None = None) -> dict[str, Any]:
+def wait_for_human(
+    state: RfpWorkflowState,
+    cp_type: str,
+    payload: dict[str, Any],
+    *,
+    node: str,
+    reasoning: str,
+    lane_ref: str | None = None,
+) -> dict[str, Any]:
     """Create (once) a checkpoint, pause the graph until a decision is recorded, and return the decision."""
     with session_scope() as s:
         existing = open_checkpoint(s, state.rfp_id, cp_type)
         cp = existing or get_or_create_checkpoint(s, state.rfp_id, cp_type, payload)
         cp_id, status = cp.id, cp.status
         if status == CheckpointStatus.PENDING:
-            rfp = s.get(Rfp, state.rfp_id)
+            rfp = one(s, Rfp, state.rfp_id)
             rfp.current_checkpoint = cp_type
             rfp.waiting_on = "human"
     if existing is None:
-        record_step(node, f"checkpoint:{cp_type}", status=StepStatus.WAITING_FOR_HUMAN,
-                    source_ref=f"checkpoint:{cp_id}", thread_ref=state.rfp_ref, lane_ref=lane_ref,
-                    reasoning=f"Waiting for a human: {HUMAN_ACTION.get(cp_type, cp_type)}. {reasoning}".strip(),
-                    output={"checkpoint_id": cp_id, "type": cp_type})
+        record_step(
+            node,
+            f"checkpoint:{cp_type}",
+            status=StepStatus.WAITING_FOR_HUMAN,
+            source_ref=f"checkpoint:{cp_id}",
+            thread_ref=state.rfp_ref,
+            lane_ref=lane_ref,
+            reasoning=f"Waiting for a human: {HUMAN_ACTION.get(cp_type, cp_type)}. {reasoning}".strip(),
+            output={"checkpoint_id": cp_id, "type": cp_type},
+        )
     if status == CheckpointStatus.PENDING:
         interrupt({"checkpoint_id": cp_id, "type": cp_type})
     with session_scope() as s:
-        cp = s.get(Checkpoint, cp_id)
+        cp = one(s, Checkpoint, cp_id)
         if cp.status == CheckpointStatus.PENDING:
             raise RuntimeError(f"Checkpoint {cp_id} resumed without a recorded decision (D3).")
         cp.consumed = True
-        rfp = s.get(Rfp, state.rfp_id)
+        rfp = one(s, Rfp, state.rfp_id)
         rfp.current_checkpoint = None
         rfp.waiting_on = None
         decision = dict(cp.decision or {})
@@ -88,8 +101,9 @@ def wait_for_human(state: RfpWorkflowState, cp_type: str, payload: dict[str, Any
     return decision
 
 
-def wait_for_email(state: RfpWorkflowState, label: str, *, node: str, waiting_on: str, status: str,
-                   reasoning: str) -> tuple[EmailMessage | None, Any]:
+def wait_for_email(
+    state: RfpWorkflowState, label: str, *, node: str, waiting_on: str, status: str, reasoning: str
+) -> tuple[EmailMessage | None, Any]:
     """Return the next queued email of this kind, or pause until the poller (or a human action) resumes.
 
     Returns (email, None) when an email is available, or (None, command) when resumed with a command
@@ -99,7 +113,7 @@ def wait_for_email(state: RfpWorkflowState, label: str, *, node: str, waiting_on
     while True:
         with session_scope() as s:
             email = next_queued_email(s, state.rfp_ref, label)
-            rfp = s.get(Rfp, state.rfp_id)
+            rfp = one(s, Rfp, state.rfp_id)
             if email is not None:
                 rfp.waiting_on = None
                 return email, None
@@ -107,16 +121,22 @@ def wait_for_email(state: RfpWorkflowState, label: str, *, node: str, waiting_on
             rfp.waiting_on = waiting_on
             rfp.status = status
         if first_wait and not already_waiting:
-            record_step(node, "wait", status=StepStatus.WAITING_FOR_REPLY, source_ref=f"rfp:{state.rfp_ref}",
-                        thread_ref=state.rfp_ref, reasoning=reasoning)
+            record_step(
+                node,
+                "wait",
+                status=StepStatus.WAITING_FOR_REPLY,
+                source_ref=f"rfp:{state.rfp_ref}",
+                thread_ref=state.rfp_ref,
+                reasoning=reasoning,
+            )
         first_wait = False
         cmd = interrupt({"waiting": label})
         if isinstance(cmd, dict) and cmd.get("action"):
             with session_scope() as s:
-                s.get(Rfp, state.rfp_id).waiting_on = None
+                one(s, Rfp, state.rfp_id).waiting_on = None
             return None, cmd
 
 
 def mark_processed(email_id: int) -> None:
     with session_scope() as s:
-        s.get(EmailMessage, email_id).processed = True
+        one(s, EmailMessage, email_id).processed = True

@@ -17,7 +17,14 @@ from ai_workflows.tests.conftest import APP, PRICING
 from ai_workflows.tests.fakes import FakeLLM, FakeSender, smart_responder
 from ai_workflows.tools.imports.service import create_import, load_transit_table
 from models.db.tables import (
-    AgentStepRow, Checkpoint, KickoffMeeting, Lane, Proposal, ProposalLane, Rfp, Shipper,
+    AgentStepRow,
+    Checkpoint,
+    KickoffMeeting,
+    Lane,
+    Proposal,
+    ProposalLane,
+    Rfp,
+    Shipper,
 )
 from models.domain.email import AttachmentData, InboundEmail
 from models.domain.enums import CheckpointStatus, ImportDataset, ImportSource, LaneStatus, RfpStatus
@@ -34,15 +41,27 @@ def rfp_xlsx(rows: slice) -> bytes:
 
 
 def inbound(sender, subject, body, mid, attachments=(), in_reply_to=None):
-    return InboundEmail(message_id=mid, from_address=sender, from_name="Maya", subject=subject, body_text=body,
-                        attachments=list(attachments), in_reply_to=in_reply_to, spf="pass", dkim="pass",
-                        dmarc="pass")
+    return InboundEmail(
+        message_id=mid,
+        from_address=sender,
+        from_name="Maya",
+        subject=subject,
+        body_text=body,
+        attachments=list(attachments),
+        in_reply_to=in_reply_to,
+        spf="pass",
+        dkim="pass",
+        dmarc="pass",
+    )
 
 
 def pending(engine, rfp_id, cp_type):
     with Session(engine) as s:
-        return s.exec(select(Checkpoint).where(Checkpoint.rfp_id == rfp_id, Checkpoint.type == cp_type,
-                                               Checkpoint.status == CheckpointStatus.PENDING)).first()
+        return s.exec(
+            select(Checkpoint).where(
+                Checkpoint.rfp_id == rfp_id, Checkpoint.type == cp_type, Checkpoint.status == CheckpointStatus.PENDING
+            )
+        ).first()
 
 
 @pytest.fixture
@@ -50,8 +69,9 @@ def world(sqlite_db):
     set_llm_factory(lambda: FakeLLM(smart_responder))
     sender = FakeSender(APP)
     outbox.set_sender_factory(lambda: sender)
-    job = create_import(DATA.read_bytes(), DATA.name, ImportDataset.TRANSIT_TABLE, ImportSource.TRANSIT_TABLE,
-                        sheet="Transit Table")
+    job = create_import(
+        DATA.read_bytes(), DATA.name, ImportDataset.TRANSIT_TABLE, ImportSource.TRANSIT_TABLE, sheet="Transit Table"
+    )
     assert load_transit_table(job.id) == 100
     return WorkflowRunner(InMemorySaver()), sender, sqlite_db
 
@@ -60,8 +80,7 @@ def test_full_flow_accept(world):
     runner, sender, engine = world
     # Lanes 1-3: FAI→SIN (disconnected, infeasible), MEX→CDG (DG), DFW→MEX (HVS)
     att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(0, 3)))
-    process_inbound(inbound(SHIPPER, "Request for quote", "Please see attached lanes.", "<rfp1@acme>", [att]),
-                    runner)
+    process_inbound(inbound(SHIPPER, "Request for quote", "Please see attached lanes.", "<rfp1@acme>", [att]), runner)
     with Session(engine) as s:
         rfp = s.exec(select(Rfp)).one()
         assert rfp.status == RfpStatus.PENDING_REVIEW
@@ -75,8 +94,13 @@ def test_full_flow_accept(world):
     # Infeasible lane(s) go to lane override; decline them.
     cp = pending(engine, rfp.id, "lane_override")
     assert cp is not None and any(x["origin"] == "FAI" for x in cp.payload["lanes"])
-    decide(runner, cp.id, CheckpointStatus.APPROVED,
-           {"lanes": {str(x["lane_id"]): {"action": "decline"} for x in cp.payload["lanes"]}}, "alex")
+    decide(
+        runner,
+        cp.id,
+        CheckpointStatus.APPROVED,
+        {"lanes": {str(x["lane_id"]): {"action": "decline"} for x in cp.payload["lanes"]}},
+        "alex",
+    )
 
     # CHECKPOINT 1, then exactly one pricing email for the RFP (user decision).
     cp = pending(engine, rfp.id, "route_plan_approval")
@@ -93,8 +117,9 @@ def test_full_flow_accept(world):
 
     # Partial pricing reply: one lane now, the rest later; latest price wins.
     first, rest = priced_refs[0], priced_refs[1:]
-    process_inbound(inbound(PRICING, f"Re: [{rfp.rfp_ref}] Pricing request", f"{first}: 1000 USD per ton",
-                            "<p1@pricing>"), runner)
+    process_inbound(
+        inbound(PRICING, f"Re: [{rfp.rfp_ref}] Pricing request", f"{first}: 1000 USD per ton", "<p1@pricing>"), runner
+    )
     with Session(engine) as s:
         assert s.get(Rfp, rfp.id).status == RfpStatus.AWAITING_PRICING
     body = "\n".join(f"{r}: 1500 USD per ton" for r in [first, *rest])
@@ -111,14 +136,17 @@ def test_full_flow_accept(world):
     assert quote.to == SHIPPER and f"[{prop.proposal_ref}]" in quote.subject and prop.sent_at is not None
 
     # A marketing sender quoting the proposal reference is not linked (D10).
-    process_inbound(inbound("promo@deals.test", f"About {prop.proposal_ref}", "We accept your rates!", "<m1@x>"),
-                    runner)
+    process_inbound(
+        inbound("promo@deals.test", f"About {prop.proposal_ref}", "We accept your rates!", "<m1@x>"), runner
+    )
     with Session(engine) as s:
         assert s.exec(select(Proposal)).one().status == "sent"
 
     # Shipper accepts with a reason -> one-transaction persist, then kickoff approval before the invite.
-    process_inbound(inbound(SHIPPER, f"Re: [{prop.proposal_ref}] Proposal",
-                            "We ACCEPT because the routing is fast.", "<a1@acme>"), runner)
+    process_inbound(
+        inbound(SHIPPER, f"Re: [{prop.proposal_ref}] Proposal", "We ACCEPT because the routing is fast.", "<a1@acme>"),
+        runner,
+    )
     with Session(engine) as s:
         prop = s.exec(select(Proposal)).one()
         assert prop.status == "accepted" and prop.reason == "the routing is fast"
@@ -198,8 +226,9 @@ def test_no_transit_table_waits_for_upload(sqlite_db):
         rfp = s.exec(select(Rfp)).one()
     cp = pending(sqlite_db, rfp.id, "transit_table_required")
     assert cp is not None
-    job = create_import(DATA.read_bytes(), DATA.name, ImportDataset.TRANSIT_TABLE, ImportSource.TRANSIT_TABLE,
-                        sheet="Transit Table")
+    job = create_import(
+        DATA.read_bytes(), DATA.name, ImportDataset.TRANSIT_TABLE, ImportSource.TRANSIT_TABLE, sheet="Transit Table"
+    )
     load_transit_table(job.id)
     decide(runner, cp.id, CheckpointStatus.APPROVED, {"uploaded_import_id": job.id}, "system")
     assert pending(sqlite_db, rfp.id, "route_plan_approval") is not None

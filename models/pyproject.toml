@@ -13,4 +13,3 @@ dev-mode-dirs = [".."]
 
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
-

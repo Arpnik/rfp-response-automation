@@ -29,8 +29,13 @@ def parse_proposed_time(value: str | None) -> datetime | None:
 
 def write_ics(proposal_ref: str, start: datetime, attendees: list[str], description: str) -> str:
     cal = Calendar()
-    ev = Event(name=f"Kickoff: proposal {proposal_ref}", begin=start, duration=DURATION,
-               description=description, uid=f"{proposal_ref.lower()}-kickoff@rfp-response")
+    ev = Event(
+        name=f"Kickoff: proposal {proposal_ref}",
+        begin=start,
+        duration=DURATION,
+        description=description,
+        uid=f"{proposal_ref.lower()}-kickoff@rfp-response",
+    )
     for a in attendees:
         ev.add_attendee(a)
     cal.events.add(ev)

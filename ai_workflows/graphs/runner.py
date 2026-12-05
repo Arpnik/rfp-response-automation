@@ -9,9 +9,11 @@ import threading
 from collections import defaultdict
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
+from sqlmodel import select
 
 from ai_workflows.graphs.rfp_graph import build_graph
 from ai_workflows.observability.langfuse_client import trace_run
@@ -30,9 +32,10 @@ def postgres_checkpointer(url: str) -> BaseCheckpointSaver:
     from psycopg_pool import ConnectionPool
 
     conninfo = url.replace("postgresql+psycopg://", "postgresql://")
-    pool = ConnectionPool(conninfo, max_size=10, kwargs={"autocommit": True, "prepare_threshold": 0,
-                                                         "row_factory": dict_row}, open=True)
-    saver = PostgresSaver(pool)
+    pool = ConnectionPool(
+        conninfo, max_size=10, kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}, open=True
+    )
+    saver = PostgresSaver(pool)  # type: ignore[arg-type]  # rows are dicts via row_factory
     saver.setup()
     return saver
 
@@ -50,7 +53,7 @@ class WorkflowRunner:
         self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
 
     @staticmethod
-    def _config(rfp_ref: str) -> dict[str, Any]:
+    def _config(rfp_ref: str) -> RunnableConfig:
         return {"configurable": {"thread_id": rfp_ref}, "recursion_limit": 500}
 
     def _run(self, rfp_ref: str, payload: Any, label: str) -> dict[str, Any]:
@@ -60,18 +63,31 @@ class WorkflowRunner:
             except Exception as e:
                 log.exception("graph run failed for %s", rfp_ref)
                 with session_scope() as s:
-                    rfp = s.query(Rfp).filter(Rfp.rfp_ref == rfp_ref).first()
+                    rfp = s.exec(select(Rfp).where(Rfp.rfp_ref == rfp_ref)).first()
                     if rfp:
                         rfp.waiting_on = "error"
-                record_step("runner", "error", actor=Actor.SYSTEM, status=StepStatus.ERROR,
-                            source_ref=f"rfp:{rfp_ref}", thread_ref=rfp_ref,
-                            reasoning=f"The run paused on an error and the reviewer is alerted: "
-                                      f"{type(e).__name__}: {e}. Use 'Retry' after fixing the cause.")
+                record_step(
+                    "runner",
+                    "error",
+                    actor=Actor.SYSTEM,
+                    status=StepStatus.ERROR,
+                    source_ref=f"rfp:{rfp_ref}",
+                    thread_ref=rfp_ref,
+                    reasoning=f"The run paused on an error and the reviewer is alerted: "
+                    f"{type(e).__name__}: {e}. Use 'Retry' after fixing the cause.",
+                )
             return self.status(rfp_ref)
 
     def start(self, rfp_ref: str, rfp_id: int) -> dict[str, Any]:
-        record_step("runner", "start", actor=Actor.SYSTEM, status=StepStatus.RUNNING, source_ref=f"rfp:{rfp_ref}",
-                    thread_ref=rfp_ref, reasoning=f"Started the RFP graph on thread {rfp_ref}.")
+        record_step(
+            "runner",
+            "start",
+            actor=Actor.SYSTEM,
+            status=StepStatus.RUNNING,
+            source_ref=f"rfp:{rfp_ref}",
+            thread_ref=rfp_ref,
+            reasoning=f"Started the RFP graph on thread {rfp_ref}.",
+        )
         return self._run(rfp_ref, {"rfp_ref": rfp_ref, "rfp_id": rfp_id}, "start")
 
     def resume(self, rfp_ref: str, value: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -110,6 +126,11 @@ class WorkflowRunner:
         if snap is None or not snap.values:
             return {"rfp_ref": rfp_ref, "started": False}
         values = snap.values if isinstance(snap.values, dict) else snap.values.model_dump()
-        return {"rfp_ref": rfp_ref, "started": True, "next": list(snap.next),
-                "interrupts": [i.value for i in snap.interrupts], "finished": not snap.next,
-                "outcome": values.get("outcome")}
+        return {
+            "rfp_ref": rfp_ref,
+            "started": True,
+            "next": list(snap.next),
+            "interrupts": [i.value for i in snap.interrupts],
+            "finished": not snap.next,
+            "outcome": values.get("outcome"),
+        }

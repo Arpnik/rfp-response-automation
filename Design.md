@@ -1,6 +1,6 @@
 # Design Doc: RFP Response Automation
 
-**Status:** Draft v0.5
+**Status:** Draft v0.7 (implementation decisions folded in; see section 20)
 **Owner:** Arpnik
 **Last updated:** 2026-12-05
 
@@ -19,7 +19,7 @@ The client's inbox is general purpose. It receives RFPs, pricing replies, shippe
 - Import RFPs, transit tables, and pricing replies from CSV or Excel files, whether uploaded or received by email, even when column names differ from what we expect.
 - Triage every email in the client's inbox into a label: RFP, pricing reply, shipper reply, other, or needs review.
 - Find feasible routes for each lane with deterministic code, using the transit table. Flag lanes that cannot be served.
-- Request prices from the pricing team per lane by email, and parse their replies.
+- Request prices from the pricing team by email (one email per RFP that lists every lane with its lane reference), and parse their replies, which may arrive in parts.
 - Draft a quote email per shipper, with route, service availability, price per ton, and a proposal reference. Ask for an accept or reject, with an optional reason.
 - Read shipper decisions from text, including whether a reason was given.
 - Show, for each proposal, when it was sent and how long we have been waiting for the shipper's reply.
@@ -36,7 +36,7 @@ The client's inbox is general purpose. It receives RFPs, pricing replies, shippe
 
 **Non-goals (for this version)**
 
-- Paid or production email infrastructure. This version uses free Gmail accounts, with the email code behind an interface so a paid provider can be swapped in later.
+- Paid or production email infrastructure. This version uses free Yahoo Mail accounts over standard SMTP and IMAP. The provider is a `.env` setting, so another mailbox provider can be swapped in without code changes (section 8.9).
 - Live schedule or cost data. Routing uses only the transit table we're given.
 - Multi-tenant auth or multiple RFP teams using the app at once. One team uses the UI.
 - Automatic replies to anything labeled `other`. Those emails are only shown to a human.
@@ -53,16 +53,22 @@ Settings fall into two groups. The split matters because some values are set by 
 |---|---|
 | `ANTHROPIC_API_KEY` | Key for the Anthropic API |
 | `LLM_MODEL` | Anthropic model name, for example the model ID you choose |
-| `LLM_TEMPERATURE` | Sampling temperature. Default `0` for repeatable extraction. |
+| `LLM_TEMPERATURE` | Sampling temperature. Default `0`. Sent only to models that accept it; current Claude models (for example `claude-sonnet-5-5`) reject non-default sampling parameters, so LlamaIndex drops it and the recorded parameters say so. |
+| `LLM_EFFORT` | Effort level sent with each call (`low`, `medium`, `high`, `xhigh`, `max`). Default `medium`. |
 | `LLM_MAX_TOKENS` | Output token limit per call |
 | `LLM_MAX_RETRIES` | Validation retries per call. Default `1`. |
 | `TRIAGE_MIN_CONFIDENCE` | Minimum LLM confidence to accept a triage label. Default `0.85`, tuned after testing. |
-| `APP_EMAIL`, `APP_EMAIL_PASSWORD` | App inbox |
-| `PRICING_EMAIL`, `PRICING_EMAIL_PASSWORD` | Pricing team address |
-| `SHIPPER_EMAIL`, `SHIPPER_EMAIL_PASSWORD` | Test shipper account (simulator only) |
-| `OTHER_EMAIL`, `OTHER_EMAIL_PASSWORD` | Optional test account for marketing and unknown senders |
+| `EMAIL_PROVIDER` | Mail provider preset: `yahoo` (default), `gmail`, `aol`, `icloud`, `zoho`, `fastmail`, or `custom` (section 8.9) |
+| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_SECURITY`, `EMAIL_IMAP_HOST`, `EMAIL_IMAP_PORT`, `EMAIL_SPAM_FOLDER` | Optional overrides of the preset; required for `custom` |
+| `APP_EMAIL`, `APP_EMAIL_PASSWORD` | App inbox (address and app password) |
+| `PRICING_EMAIL`, `PRICING_EMAIL_PASSWORD` | Pricing team address. The app needs only the address; the password is used by the simulator to reply as the pricing team. |
+| `EMAIL_POLL_SECONDS`, `EMAIL_POLLER_ENABLED` | How often the backend reads the app inbox (default 30 s), and a switch to turn polling off |
+| `DEV_EMAIL_INJECTION` | Development only. Lets the simulator inject inbound emails through `POST /dev/inject-email` without a mailbox. Turn off outside development. |
+| `PRICING_FOLLOWUP_MAX_ATTEMPTS` | Follow-ups to the pricing team before the pricing review checkpoint opens. Default `2`. |
 | `DATABASE_URL` | PostgreSQL connection string |
-| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Langfuse connection |
+| `STORAGE_DIR` | Where original files, raw emails, attachments, and .ics files are stored. Default `storage/`. |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Langfuse Cloud connection. Tracing is off when the keys are empty. |
+| `LANGFUSE_PROJECT_ID` | Optional. Lets the orchestration panel link each step to its Langfuse trace. |
 
 The model name and its parameters are in `.env` so they can be changed without a code change. Each LLM call records the model and parameters it used, so a result can be reproduced later.
 
@@ -71,8 +77,42 @@ The model name and its parameters are in `.env` so they can be changed without a
 | Setting | Default | Options |
 |---|---|---|
 | Route priority | Fewest legs, then shortest total transit time | Fewest legs, then shortest total transit time; shortest total transit time, then fewest legs; lowest cost (disabled until cost data is imported) |
+| Maximum legs per route | 2 | 1 to 4. Applies the next time routes are planned. |
 
 ## 4. System architecture
+
+### 4.0 Overview
+
+```
+          ┌─────────────────────── Browser: React UI ───────────────────────┐
+          │ Inbox · Imports · RFPs (checkpoint forms) · Shippers · Settings │
+          │ Agent orchestration panel (docked, live) · Orchestration page   │
+          └──────────────┬──────────────────────────────────┬───────────────┘
+                   REST /api/*                      WebSocket /api/steps/ws
+                         │                                  │
+┌────────────────────────▼──────────────────────────────────▼─────────────────┐
+│ backend (FastAPI)                                                          │
+│   routes → services (record decision, then resume run) → WebSocket hub     │
+│   email poller thread → ai_workflows inbox processing                      │
+└────────────────────────┬─────────────────────────────────┬─────────────────┘
+                         │                                 │
+┌────────────────────────▼─────────────────────────┐  ┌────▼────────────────────┐
+│ ai_workflows                                     │  │ PostgreSQL              │
+│   LangGraph graph, one thread per RFP reference  │◄►│  app tables, agent_step │
+│   nodes (section 7.4) and deterministic tools    │  │  LangGraph checkpoints  │
+│   llm/ (LlamaIndex + Anthropic)                  │──► Anthropic API
+│   observability/ (agent_step + Langfuse)         │──► Langfuse Cloud
+│   integrations/email: SmtpSender, ImapReader,    │◄─► Mail provider (Yahoo by default):
+│     provider presets in config.py                │      app inbox, pricing team
+└──────────────────────────────────────────────────┘
+models: every Pydantic and SQLModel class, imported by all Python packages
+scripts/simulator: plays the pricing team (real mailbox or inject) and shippers and others (inject)
+```
+
+- Inbound mail is read over IMAP by the poller, stored once, triaged, and either starts an RFP thread or resumes the one it belongs to.
+- Outbound mail always goes through the outbox, which adds the reference markers and stores the message.
+- A human decision is recorded on its `checkpoint` row first, and only then does the backend resume the thread.
+- Every node writes `agent_step` rows. These are pushed live to the UI and traced in Langfuse.
 
 ### 4.1 Components
 
@@ -87,12 +127,13 @@ The model name and its parameters are in `.env` so they can be changed without a
 | Reference matching | Python, deterministic | Links each reply to its RFP, lane, or proposal using reference codes and expected sender addresses |
 | Routing engine | Python, deterministic | Route search and requirement matching against the transit table. No LLM. |
 | Shipper matching | Python, deterministic | Matches each RFP sender to a shipper record; flags unknown senders and collects spam and authentication signals |
-| Email integration | Python, Gmail SMTP and IMAP | Sends from the app account; reads the whole inbox |
-| Simulator | Python script | Sends presaved emails from test accounts: pricing replies, shipper replies, RFPs, marketing and price questions |
+| Email integration | Python, standard SMTP and IMAP; provider presets (Yahoo Mail by default) | Sends from the app account; reads the whole inbox. The provider is chosen in `.env`. |
+| Simulator | Python script in `scripts/simulator/` | Sends presaved emails from test accounts (or injects them through the dev endpoint): pricing replies, shipper replies, RFPs, marketing and price questions |
 | Calendar integration | Logged event plus .ics export | Kickoff meeting creation |
-| Observability | Langfuse, self-hosted | Traces for LLM calls, LangGraph nodes, and email actions |
+| Observability | Langfuse Cloud (free tier) | Traces for LLM calls, LangGraph nodes, and email actions |
 | Database | PostgreSQL (SQLite for quick local tests) via SQLModel | Emails, imports, triage results, references, proposals, decisions, audit trail, LangGraph checkpoints |
-| Runtime | Docker Compose | Runs PostgreSQL, Langfuse, and the backend. The backend image is built from the repo root so it can include `models/` and `ai_workflows/`. |
+| Runtime | Docker Compose | Runs PostgreSQL, the backend, and the frontend (built app served by nginx, which forwards `/api` and WebSockets to the backend). The backend image is built from the repo root so it can include `models/` and `ai_workflows/`. |
+| Quality gates | pre-commit, GitHub Actions | ruff and mypy for Python; ESLint, Prettier, and tsc for the frontend; run on every commit and in CI |
 
 ### 4.2 Dependency direction
 
@@ -104,7 +145,8 @@ frontend  ──HTTP/WS──▶  backend  ──imports──▶  ai_workflows 
 
 - The frontend talks to the backend only over HTTP and WebSocket. It never imports Python code.
 - The backend starts and resumes workflows by calling `ai_workflows`. It does not contain agent logic.
-- `ai_workflows` contains all LangGraph graphs, LLM calls, file import, triage, matching, routing, email and calendar integrations, and the simulator.
+- `ai_workflows` contains all LangGraph graphs, LLM calls, file import, triage, matching, routing, email and calendar integrations, and persistence (database engine, sessions, and repositories, shared by the graph and the backend so `ai_workflows` never imports `backend`).
+- `scripts/` holds developer tools that drive the running app from outside: the email simulator and the git hook helpers. It may import `ai_workflows` and `models`; nothing imports it.
 - `models` is imported by everyone and imports nothing from the other folders.
 
 ### 4.3 Design decisions
@@ -118,7 +160,7 @@ frontend  ──HTTP/WS──▶  backend  ──imports──▶  ai_workflows 
 | Reference code matching and expected-sender checks | Deterministic |
 | Shipper matching and spam and authentication signals | Deterministic |
 | Column mapping of CSV and Excel headers | Deterministic alias matching first. LLM only for headers that aren't matched. |
-| Obvious requirement phrases ("standard general cargo", "no special services") | Deterministic keyword rules first. LLM only for the rest. |
+| Requirement text per lane | LLM for every lane (batches of about 20), returning services from the fixed enum plus free-text notes. Deterministic keyword rules run as a cross-check; any disagreement goes to requirement confirmation. (Changed in v0.6: phrasing such as "between 2 and 8 degrees C" defeated keyword-first parsing on 7 of 100 sample lanes.) |
 | Triage of inbound email | Deterministic rules first. LLM only when rules don't decide. |
 | Requirement text, pricing replies, shipper decisions, clarification and quote drafting | LLM, with structured output |
 
@@ -142,47 +184,55 @@ frontend  ──HTTP/WS──▶  backend  ──imports──▶  ai_workflows 
 
 ### 4.4 Real-time updates
 
-The backend exposes one WebSocket channel per RFP, and a separate channel for the inbox. The frontend subscribes on load and receives each `agent_step` and inbox change as it is written. If the connection drops, the frontend reloads history from REST and resubscribes.
+The backend exposes one WebSocket channel per RFP, a separate channel for the inbox, and an `all` channel that carries every event. The UI keeps one connection to `all`: each event refreshes the affected views, and the orchestration panel filters it to the RFP, lane, or inbox in view. If the connection drops, the frontend reconnects with backoff and reloads history from REST.
 
 ## 5. Project structure
 
 ```
 rfp-response-automation/
-├── pyproject.toml                  uv workspace root; members: backend, ai_workflows, models
+├── pyproject.toml                  uv workspace root; members: backend, ai_workflows, models; ruff, mypy, pytest config
 ├── uv.lock                         one lockfile for all Python packages
-├── frontend/                       React + TypeScript (Vite)
-│   └── src/
-│       ├── pages/                  inbox, imports, RFP list, RFP detail, proposal view, settings
-│       ├── components/             inbox review form, checkpoint panel, orchestration panel, lane table
-│       └── api/                    typed client for the backend
+├── .pre-commit-config.yaml         hooks run before every commit (section 16)
+├── .github/workflows/ci.yml        CI on push and pull request to main
+├── frontend/                       React + TypeScript (Vite, Tailwind, React Query)
+│   ├── src/
+│   │   ├── pages/                  inbox, imports, RFP list, RFP detail (with proposal), shippers, orchestration, settings
+│   │   ├── components/             orchestration panel and timeline, checkpoint forms (one per type), layout, UI kit
+│   │   ├── api/                    typed client, response types, WebSocket hook
+│   │   └── lib/                    live updates, panel focus, reviewer identity, formatting
+│   ├── Dockerfile, nginx.conf      production build served by nginx, /api proxied to the backend
+│   └── eslint.config.js, .prettierrc.json
 │
 ├── backend/                        FastAPI
 │   ├── pyproject.toml
+│   ├── Dockerfile                  built with the repo root as context, uses uv
 │   ├── app/
-│   │   ├── main.py                 app factory, startup, background poller
+│   │   ├── main.py                 app factory, startup (tables, WebSocket hub, event bus)
+│   │   ├── poller.py               background email poller (IMAP)
+│   │   ├── manage.py               developer commands (init-db, reset-db)
 │   │   ├── routes/                 HTTP and WebSocket routers, one file per resource
-│   │   ├── services/               use cases: ingest_file, decide_checkpoint, triage_manually, get_steps
-│   │   ├── persistence/            database session, repositories
+│   │   ├── services/               use cases: decide_checkpoint, resume after imports, response builders, runtime
+│   │   ├── persistence/            FastAPI session dependency (engine lives in ai_workflows/persistence)
 │   │   └── realtime/               WebSocket hub
-│   └── tests/
+│   └── tests/                      API tests and simulator-driven tests
 │
-├── ai_workflows/                   LangGraph, LlamaIndex, imports, triage, integrations, simulator
+├── ai_workflows/                   LangGraph, LlamaIndex, imports, triage, integrations
 │   ├── pyproject.toml
-│   ├── graphs/                     rfp_graph.py: the graph definition and its edges
+│   ├── graphs/                     rfp_graph.py (graph and edges), runner.py (start, resume, retry), decisions.py
 │   ├── nodes/                      one module per node (see section 7.4)
 │   ├── llm/                        LlamaIndex Anthropic client, prompt templates, structured calls
+│   ├── persistence/                database engine and sessions, repositories
 │   ├── tools/
 │   │   ├── routing/                deterministic routing engine
 │   │   ├── shipper_matching/       deterministic sender matching and spam signals
 │   │   ├── references/             reference code generation and matching rules
 │   │   ├── triage/                 deterministic triage rules, then the LLM triage call
+│   │   ├── requirements/           keyword rules used as the cross-check
 │   │   └── imports/                CSV and Excel reading, alias matching, value validation
 │   ├── integrations/
-│   │   ├── email/                  Gmail SMTP and IMAP adapter, inbox reader, poller
+│   │   ├── email/                  provider presets (config.py), SMTP sender, IMAP reader, inbox processing, outbox
 │   │   └── calendar/               kickoff meeting and .ics export
-│   ├── observability/              Langfuse client, callback handler, span helpers
-│   ├── simulator/                  email simulator script
-│   │   └── scenarios/              presaved email text and sample files, one per scenario
+│   ├── observability/              Langfuse client, span helpers, agent_step recorder, event bus
 │   └── tests/
 │
 ├── models/                         ALL Pydantic models, shared by every folder above
@@ -198,10 +248,18 @@ rfp-response-automation/
 │       ├── request/                one module per endpoint's request body
 │       └── response/               one module per endpoint's response body
 │
+├── scripts/
+│   ├── simulator/                  email simulator (section 8.8) and the email round-trip check
+│   │   └── scenarios/
+│   │       ├── pricing/            pricing-team replies, kept apart from the other senders
+│   │       ├── shipper/            RFPs and replies from the test shipper
+│   │       ├── other/              unknown senders, marketing, spoofed and mismatched senders
+│   │       └── suites/             lists of scenarios sent back to back
+│   └── hooks/                      helpers called by pre-commit
+│
 ├── data/                           transit table and sample RFP (mock data)
 ├── docs/                           design doc and decision records
-├── docker-compose.yml              PostgreSQL, Langfuse, backend, frontend
-├── backend/Dockerfile              built with the repo root as context, uses uv
+├── docker-compose.yml              PostgreSQL, backend, frontend (Langfuse is on Langfuse Cloud)
 └── README.md
 ```
 
@@ -212,6 +270,7 @@ rfp-response-automation/
 - LLM output classes live in `models/llm/`, and all of them extend one base class (section 7.2).
 - Prompts live in `ai_workflows/llm/` as text templates, not in models.
 - Python is managed with uv. One workspace at the root has one lockfile. Each package has its own `pyproject.toml`. Commands run through `uv run`, and the Dockerfile installs with `uv sync`.
+- The frontend uses Node 22 (`frontend/.nvmrc`) and npm, with its own lockfile.
 
 ## 6. File import and column mapping
 
@@ -236,7 +295,7 @@ RFPs, transit tables, and pricing replies can arrive as CSV or Excel files, eith
 
 ### 6.3 Where imports come from
 
-- **Uploads:** RFP sheets and transit tables uploaded in the UI.
+- **Uploads:** RFP sheets and transit tables uploaded in the UI. The transit table comes only from an upload; nothing is seeded. An RFP that reaches routing with no transit table loaded waits at the `transit_table_required` checkpoint, and every waiting RFP continues as soon as one is uploaded.
 - **Email attachments:** an RFP sent by a shipper, or a pricing reply with a spreadsheet, is processed the same way. The attachment is stored against its email.
 - **Our outbound quote:** the quote email is text. It may also include a CSV attachment in our canonical layout, which needs no mapping.
 
@@ -249,21 +308,24 @@ The graph is defined in `ai_workflows/graphs/rfp_graph.py`. Its state is `RfpWor
 **Nodes and edges**
 
 ```
-ingest (import file, map columns, validate; RFP reference created)
+ingest (import file, map columns, validate; RFP reference and one lane reference per lane created)
   → [interrupt: column_mapping_review] if any mapping is low confidence
   → discover_shipper (match sender; [interrupt: shipper_review] if no approved match)
-  → parse_requirements (keyword rules, then LLM)
-  → [interrupt: requirement_confirmation] if any lane is ambiguous
-  → plan_routes (deterministic)
+  → parse_requirements (LLM for every lane in batches, keyword rules as a cross-check)
+  → [interrupt: requirement_confirmation] if any lane is ambiguous or the two disagree
+  → plan_routes (deterministic; [interrupt: transit_table_required] until a transit table is uploaded)
   → [interrupt: lane_override] if any lane is infeasible
-  → [interrupt: route_plan_approval]                    CHECKPOINT 1
-  → create_lane_references (one per lane)
-  → send_pricing_requests (email, lane reference in subject and footer)
-  → await_pricing_replies (poller resumes graph by lane reference)
-  → parse_pricing_replies (LLM, or deterministic if the reply is a table)
+  → [interrupt: route_plan_approval]                    CHECKPOINT 1 (approve, edit routes, decline, re-plan, or close)
+  → create_lane_references (registers each lane reference, expected sender = pricing address)
+  → send_pricing_requests (ONE email per RFP: lane table in the body and as CSV; RFP reference in subject and footer)
+  → await_pricing_replies (poller resumes graph by RFP or lane reference; replies may be partial)
+        ├─ reviewer clicks "Send follow-up"   → send_pricing_followup (missing lanes only) → await_pricing_replies
+        ├─ reviewer clicks "Enter prices"     → [interrupt: pricing_review]
+        └─ reply arrives                      → parse_pricing_replies (table import, or LLM); latest price per lane wins
   → check_all_lanes_priced
-        ├─ missing lanes → send_pricing_followup → await_pricing_replies
-        └─ complete      → create_proposal_reference → draft_quote (LLM)
+        ├─ missing or unclear lanes → await_pricing_replies
+        │     (after PRICING_FOLLOWUP_MAX_ATTEMPTS follow-ups → [interrupt: pricing_review])
+        └─ complete                 → create_proposal_reference → draft_quote (LLM)
   → [interrupt: quote_approval]                         CHECKPOINT 2
   → send_quote (email, proposal reference in subject and footer; records sent time)
   → await_shipper_reply (poller resumes graph by proposal reference; UI shows days waiting)
@@ -271,7 +333,8 @@ ingest (import file, map columns, validate; RFP reference created)
         ├─ no proposal reference, or intent unclear → [interrupt: clarification_approval] → send_clarification → await_shipper_reply
         ├─ question                                  → [interrupt: answer_shipper] → send_answer → await_shipper_reply
         ├─ reject (reason may be empty)              → record_rejection → END
-        └─ accept (reason may be empty)              → kickoff_and_persist → END
+        └─ accept (reason may be empty)              → kickoff_and_persist (one transaction)
+                                                       → [interrupt: kickoff_approval] → send invite (.ics) → END
 ```
 
 **Rules for nodes**
@@ -281,6 +344,8 @@ ingest (import file, map columns, validate; RFP reference created)
 - A node that sends email goes through the email integration, never directly through SMTP.
 - `send_quote` refuses to run unless the RFP's shipper record is `active`. An unapproved sender can never receive a quote, even if the graph is resumed by mistake.
 - Interrupts persist state through the LangGraph checkpointer in PostgreSQL. A resumed run continues from the interrupted node.
+- A resumed node runs again from its start, so every node is idempotent: it checks for a decided, unconsumed checkpoint (or already-stored rows) and skips work it has done.
+- The backend records a decision on the `checkpoint` row first, then resumes the thread, and only if the thread is paused at that checkpoint. The poller resumes a thread only if it is waiting for that kind of email, never at a human checkpoint. Runs of one thread are serialized with a lock.
 
 ### 7.2 LLM calls with LlamaIndex
 
@@ -288,9 +353,9 @@ The app calls Anthropic models through LlamaIndex's Anthropic integration. The m
 
 Every LLM call follows one pattern:
 
-1. Load a prompt template from `ai_workflows/llm/`.
-2. Pass it to LlamaIndex with a Pydantic output class from `models/llm/`.
-3. Receive a validated object. If validation fails, LlamaIndex retries up to `LLM_MAX_RETRIES` with the error message. If that fails too, the node sends the input to a human.
+1. Load a prompt template from `ai_workflows/llm/prompts/` (each has a version line, recorded with the call).
+2. Call the model through LlamaIndex's Anthropic `chat()`, with the JSON schema of a Pydantic output class from `models/llm/` as Anthropic's native structured-output format, and the effort level from `.env`.
+3. Validate the reply against the class. If validation fails, retry up to `LLM_MAX_RETRIES` with the error message. If that fails too, or the model refuses or the API errors, the node sends the input to a human. (LlamaIndex's `structured_predict` is not used: it discards token usage and fixes the output limit, and forced tool choice is rejected by current Claude models.)
 4. Compare the returned confidence with the threshold. Below the threshold, the result is not used automatically; it goes to the review queue.
 5. Record the model, parameters, prompt version, and output in the audit trail and in Langfuse.
 
@@ -306,13 +371,16 @@ Because every output carries its evidence, the audit trail can show which words 
 
 | Output class | Used by | Fields (beyond `LlmDecision`) |
 |---|---|---|
-| `ColumnMapping` | column mapping for unmatched headers | source header, canonical field (or none), sample values used |
+| `ColumnMapping` (in a `ColumnMappingBatch`) | column mapping for unmatched headers | source header, canonical field (or none), sample values used |
 | `EmailTriage` | inbox triage, when deterministic rules don't decide | label (rfp_candidate, pricing_reply, shipper_reply, other) |
-| `RequirementExtraction` | parse_requirements | required services (from a fixed enum), ambiguous phrases |
+| `RequirementExtraction` (in a `RequirementExtractionBatch` of about 20 lanes) | parse_requirements | lane reference, required services (from a fixed enum), free-text notes (for example "on every leg"), ambiguous phrases |
 | `PricingReplyExtraction` | parse_pricing_replies | list of (lane reference, price per ton, currency, unclear flag) |
 | `QuoteDraft` | draft_quote | subject, body, per-lane summary |
-| `ShipperReplyClassification` | classify_shipper_reply | intent (accept, reject, question, other); proposal reference (nullable); reason (nullable) |
-| `ContactExtraction` | discover_shipper | sender name from the From header or signature (nullable) |
+| `ShipperReplyClassification` | classify_shipper_reply | intent (accept, reject, question, other); proposal reference (nullable); reason (nullable); question (nullable); proposed kickoff time (nullable) |
+| `ContactExtraction` | discover_shipper | sender name and company from the From header or signature (nullable) |
+| `EmailDraft` | request_clarification, answer_shipper | subject, body |
+
+For a batch output, the step records the lowest confidence in the batch, and each lane's result is also recorded on its own step.
 
 The fixed services enum is: `FRAGILE_HANDLING`, `DANGEROUS_GOODS`, `HIGH_VALUE_SECURITY`, `OVERSIZED_CARGO`, `TEMPERATURE_CONTROLLED_2_8C`, `STANDARD_GENERAL_CARGO`.
 
@@ -322,7 +390,7 @@ The fixed services enum is: `FRAGILE_HANDLING`, `DANGEROUS_GOODS`, `HIGH_VALUE_S
 - Each LangGraph node is a span. Each LlamaIndex call is a generation, with model, prompt version, output, confidence, token counts, and latency.
 - Each email send, each poll, each file import, and each triage decision is a span, with the Message-ID, file name, and reference codes as metadata.
 - The routing engine's output for each lane is attached to the lane's span, so a developer can see why a route was chosen.
-- Langfuse runs in Docker Compose next to the backend. Its URL is set through an environment variable.
+- Langfuse runs on Langfuse Cloud (free tier). The host and keys are set in `.env`; with no keys, tracing is off and nothing else changes.
 
 Langfuse is for developers and cost tracking. The Agent Orchestration panel is for reviewers, and reads from `agent_step`.
 
@@ -333,24 +401,29 @@ Langfuse is for developers and cost tracking. The Agent Orchestration panel is f
 | `ingest.py` | Deterministic, with file import and column mapping | Uploaded file or inbound email attachment | RFP reference, lanes, sender address, raw text, import job |
 | `triage_email.py` | Deterministic rules, then LLM (`EmailTriage`) | Any inbound email | Label, confidence, threshold, reasoning, evidence |
 | `discover_shipper.py` | Deterministic (shipper matching), plus `ContactExtraction` | Sender address, sender domain, From header | Matched shipper, or a pending shipper and a review interrupt |
-| `parse_requirements.py` | Deterministic keyword rules, then LLM | Raw requirement text per lane | `RequirementExtraction` per lane |
+| `parse_requirements.py` | LLM per batch of lanes, keyword rules as cross-check | Raw requirement text per lane | Services and notes per lane; disagreements to requirement confirmation |
 | `plan_routes.py` | Deterministic (routing engine) | Lane, transit table, required services, route priority setting | Candidate routes and selected route per lane |
-| `create_lane_references.py` | Deterministic | Approved routes | One lane reference per lane |
-| `send_pricing_requests.py` | Email | Approved routes and lane references | Pricing request emails, with Message-IDs stored |
+| `create_lane_references.py` | Deterministic | Approved routes | Registers each lane reference (created at ingest) with the pricing address as expected sender |
+| `send_pricing_requests.py` | Email | Approved routes and lane references | One pricing request email per RFP (lane table and CSV), Message-ID stored on each lane's request row |
 | `await_pricing_replies.py` | Poller | Pending lane references and Message-IDs | Matched replies, which resume the graph |
-| `parse_pricing_replies.py` | Deterministic if the reply is a table, otherwise LLM | Reply text or attachment | `PricingReplyExtraction` per reply |
+| `parse_pricing_replies.py` | Deterministic if the reply is a table, otherwise LLM | Reply text or attachment | Prices per lane; the latest price per lane is current |
+| `send_pricing_followup.py` | Email (reviewer-triggered) | Missing lanes | Follow-up listing only the missing lanes |
+| `pricing_review.py` | Human checkpoint | Missing or unclear lanes | Prices entered by a person, or lanes declined |
 | `create_proposal_reference.py` | Deterministic | Priced lanes | Proposal reference |
 | `draft_quote.py` | LLM | Priced lanes, routes, and proposal reference | `QuoteDraft` |
 | `send_quote.py` | Email | Approved quote | Sent Message-ID and sent time |
 | `classify_shipper_reply.py` | LLM | Shipper reply | `ShipperReplyClassification` |
 | `request_clarification.py` | Email (after approval) | Missing reference or unclear intent | Clarification email and sent time |
-| `kickoff_and_persist.py` | Deterministic | Accepted proposal | Kickoff meeting record, proposal rows in one transaction |
+| `answer_shipper.py` | LLM draft, email after approval | Shipper's question | Answer email and sent time |
+| `record_rejection.py` | Deterministic | Rejection | Proposal rejected, reason or null |
+| `kickoff_and_persist.py` | Deterministic | Accepted proposal | Kickoff meeting record (2 days after acceptance at 10:00 UTC, or the time the shipper proposed), proposal rows in one transaction |
+| `kickoff_approval` (same module) | Human checkpoint, then email | Kickoff meeting | Invite with .ics sent after approval; the UI can reschedule later and sends an updated invite |
 
 ### 7.5 Routing engine
 
 The routing engine lives in `ai_workflows/tools/routing/`. It has no LLM dependency and no I/O of its own. Its inputs are the transit table, a lane, and the route priority setting. Its outputs are candidate routes and the selected route.
 
-**Route search.** The engine builds a graph of airports from the transit table and enumerates every route with at most two legs that serves the lane. A route is kept only if every requested service is available on every leg, and its total transit time is within the lane's maximum.
+**Route search.** The engine builds a graph of airports from the transit table and enumerates every route with at most the configured number of legs (the "maximum legs" setting, default 2) that serves the lane. A route is kept only if every requested service is available on every leg, and its total transit time is within the lane's maximum.
 
 **Route priority.** The selected route is chosen by the user's setting:
 
@@ -370,16 +443,16 @@ Each selected route records the rule and the setting that produced it, so it can
 |---|---|---|---|
 | App | The client's inbox. The app sends from here and reads everything that arrives. | The app | `APP_EMAIL`, `APP_EMAIL_PASSWORD` |
 | Pricing | The pricing team. One address (A12). | Simulator script in testing | `PRICING_EMAIL`, `PRICING_EMAIL_PASSWORD` |
-| Shipper (test only) | A stand-in for a real shipper, used for RFPs, accept, reject, and questions. | Simulator script | `SHIPPER_EMAIL`, `SHIPPER_EMAIL_PASSWORD` |
-| Other senders (test only, optional) | Marketing emails, price questions, and unknown senders. | Simulator script | `OTHER_EMAIL`, `OTHER_EMAIL_PASSWORD` |
+| Shippers | Any sender. Discovered from the mail that arrives in the app inbox (section 8.10); never configured. | Real shippers; in testing, the simulator (inject) or any mailbox the tester owns | none |
+| Other senders | Marketing, price questions, unknown senders | Real senders; in testing, the simulator (inject) | none |
 
-Every account uses a Gmail app password, which requires 2-Step Verification on that account. Credentials live in the `.env` file. The app's production code reads only the app account's credentials.
+The app and pricing accounts are Yahoo Mail accounts (the default provider, section 8.9). Each uses an app password, generated on the Yahoo account security page. Credentials live in the `.env` file. The app's production code reads only the app account's credentials and the pricing address. (v0.6: the test shipper and other-sender accounts were removed, because shipper details come from the inbox, not from configuration.)
 
 ### 8.2 Message flow
 
 ```
-App ──SMTP──▶ Pricing            pricing request, one per lane, with lane reference
-App ◀──IMAP── Pricing            price reply, must carry the lane reference
+App ──SMTP──▶ Pricing            pricing request, one per RFP, listing each lane with its lane reference
+App ◀──IMAP── Pricing            price replies (possibly several, each covering some lanes), carrying the RFP or lane references
 App ──SMTP──▶ Approved shipper   quote, with proposal reference and an accept or reject request
 App ◀──IMAP── Any sender         RFPs, shipper replies, pricing replies, and other mail
 ```
@@ -388,11 +461,15 @@ App ◀──IMAP── Any sender         RFPs, shipper replies, pricing replie
 
 `ai_workflows/integrations/email/` contains:
 
-- `client.py`: `send(to, subject, body, attachments, in_reply_to, reference_headers) -> message_id`, over SMTP (`smtp.gmail.com`, port 587, STARTTLS).
-- `reader.py`: `fetch_new() -> list[InboundEmail]`, over IMAP (`imap.gmail.com`, port 993), reading the whole INBOX from any sender. It stores the full text, raw headers, and attachments.
-- `poller.py`: runs every 30 seconds in the backend's background task. It sends each new email to triage, then to reference matching, and resumes any graph run that a matched reply belongs to.
+- `config.py`: the only provider-specific code. It holds the provider presets and the provider-neutral constants (reference header, retries, fetch window); `mail_server()` resolves the settings in force (section 8.9).
+- `client.py`: `SmtpSender.send(OutboundEmail) -> (message_id, message)`, over SMTP with implicit TLS or STARTTLS as the provider requires (Yahoo: `smtp.mail.yahoo.com`, port 465, SSL). It retries with backoff.
+- `reader.py`: `ImapReader.fetch_new() -> list[InboundEmail]`, over IMAP with TLS (Yahoo: `imap.mail.yahoo.com`, port 993), reading the whole INBOX from any sender, and optionally the spam folder. It stores the full text, raw headers, and attachments. It sends the IMAP `ID` command where the server supports it, which Yahoo expects.
+- `inbox.py`: stores each inbound email once, triages it, links it, and starts an RFP run or resumes the run a reply belongs to. The same path handles a human's manual triage.
+- `outbox.py`: every app email goes through here; it adds the reference to the subject, header, and footer and stores the outbound row.
+- The poller (`backend/app/poller.py`) runs every `EMAIL_POLL_SECONDS` in a backend thread and passes new mail to `inbox.py`. Messages are read with `BODY.PEEK`, so they stay unread in the mailbox.
+- Outbound email always needs the app mailbox. Without its credentials, a run pauses with an error at its first send, and the UI warns before a reviewer approves a checkpoint that sends email. There is no development outbox (decided in v0.6).
 
-Both `client.py` and `reader.py` work with any Gmail account. The simulator uses the same code with its test credentials, so the send and read paths are tested identically.
+`SmtpSender` and `ImapReader` work with any account of the configured provider. The simulator and the round-trip check use the same classes with the pricing account's credentials, so the send and read paths are tested identically. Both classes sit behind the `EmailSender` and `EmailReader` protocols, so a provider with an HTTP API (section 8.9) can be added as a new class without touching the nodes.
 
 ### 8.4 Inbox triage
 
@@ -442,7 +519,18 @@ The app shows this only. It does not send reminders (non-goal).
 
 ### 8.8 Simulator
 
-`ai_workflows/simulator/` is a standalone script that sends presaved emails from its test accounts. Each scenario is a text file in `scenarios/`, with its sender, subject, body, and any sample file, and the reference codes filled in from the running app's data.
+`scripts/simulator/` is a standalone script that sends presaved emails from its test accounts. Each scenario is a text file under `scenarios/`, split by sender: `pricing/` holds the pricing team's replies, separate from `shipper/` and `other/`. A file has header lines (sender, subject, what it needs, attachment generator, authentication results), a `---` line, and the body. Reference codes and prices are filled in from the running app's data, read through its API. `suites/` lists scenarios sent back to back.
+
+Two transports:
+
+- **Email** (`--via email`; pricing scenarios only, when `PRICING_EMAIL_PASSWORD` is set): sent by SMTP from the pricing mailbox and picked up by the app's poller.
+- **Inject** (all shipper and other scenarios, and pricing scenarios without a password): posted to `POST /dev/inject-email` and processed exactly like a polled email. A shipper reply is injected from the address its RFP came from. This is the fallback for when the mail provider is unavailable (section 18), and the only way to test SPF or DMARC failures. It covers inbound mail only.
+
+```
+uv run python -m scripts.simulator list
+uv run python -m scripts.simulator run pricing/with_reference [--rfp RFP-XXXX] [--via auto|email|inject] [--dry-run]
+uv run python -m scripts.simulator run suites/several_rfps
+```
 
 | Scenario | Sender | What it tests |
 |---|---|---|
@@ -456,6 +544,7 @@ The app shows this only. It does not send reminders (non-goal).
 | Shipper reject with no reason | Shipper | Rejection stored with null reason, no clarification |
 | Shipper reply with no reference | Shipper | Clarification request, approval needed |
 | Shipper question | Shipper | Answer path |
+| New RFP from the test shipper | Shipper | The normal path |
 | New RFP from an unknown sender | Other | Shipper discovery and review |
 | New RFP as a spreadsheet with unusual headers | Shipper | Column mapping and mapping review |
 | RFP that fails SPF | Other | Warning on review form |
@@ -465,11 +554,25 @@ The app shows this only. It does not send reminders (non-goal).
 
 The price-question scenario matters most. A marketing sender that quotes a proposal reference must not be linked to that proposal, because the reference alone doesn't prove the sender is the shipper. The email goes to a human.
 
-### 8.9 Gmail constraints
+### 8.9 Mail provider
 
-- Gmail's free sending limit is not confirmed for personal accounts. The Google Workspace limit is 2,000 messages per day per user, and the demo sends a few hundred messages at most.
-- New accounts sometimes send to spam. The first round-trip test checks the spam folder.
-- Google may change limits or sign-in rules without notice. The email adapter keeps all Gmail-specific settings in one config file.
+The app uses standard SMTP and IMAP, so the provider is configuration, not code.
+
+- **Default:** Yahoo Mail (decided in v0.7).
+  - SMTP `smtp.mail.yahoo.com:465` (SSL); IMAP `imap.mail.yahoo.com:993` (SSL).
+  - Login with an app password from the Yahoo account security page.
+  - The spam folder is called `Bulk` over IMAP.
+- **Presets** in `ai_workflows/integrations/email/config.py`: `yahoo`, `gmail`, `aol`, `icloud`, `zoho`, `fastmail`. `EMAIL_PROVIDER` picks one.
+- **Overrides:** `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_SECURITY` (`ssl` or `starttls`), `EMAIL_IMAP_HOST`, `EMAIL_IMAP_PORT`, and `EMAIL_SPAM_FOLDER` replace any preset value. With `EMAIL_PROVIDER=custom`, they describe a provider that has no preset.
+- **Spam folder:** found from the server's `\Junk` folder flag (RFC 6154), then by common names (`Bulk`, `Spam`, `Junk`), unless set explicitly. Mail found there is marked `spam` on the review form.
+- **Switching provider** means changing `EMAIL_PROVIDER` and the four account values in `.env`, restarting the backend, and running the round-trip check. Nothing else changes.
+- **Validation:** a bad provider setting is reported at startup as "email poller disabled" with the reason. It never fails silently.
+- **Not covered:** providers that allow only OAuth logins (Outlook.com, Microsoft 365) and webhook-based services (Mailgun, SendGrid, Postmark, Amazon SES). Each would be a new `EmailSender` and `EmailReader` implementation, or a webhook route that feeds `inbox.py`. Both protocols already exist.
+
+**Constraints of free accounts**
+
+- Free providers don't publish firm sending limits and may change limits or sign-in rules without notice. The demo sends a few hundred messages at most.
+- New accounts sometimes send to spam. The round-trip check reads the spam folder too and warns when a message lands there.
 
 ### 8.10 Shipper discovery
 
@@ -485,8 +588,8 @@ Shippers are discovered from the inbox, not configured in advance.
 
 ### 8.11 Sender verification and spam signals
 
-- SPF, DKIM, and DMARC results come from the `Authentication-Results` header that Gmail adds. A failed or missing result is shown as a warning on the review form. It does not reject mail automatically.
-- Gmail's spam verdict, if present, is shown the same way.
+- SPF, DKIM, and DMARC results come from the `Authentication-Results` header that the receiving provider adds (Yahoo and Gmail both do). A failed or missing result is shown as a warning on the review form. It does not reject mail automatically.
+- The provider's spam verdict (the message was in the spam folder, or an `X-Spam-Flag` header) is shown the same way.
 - The LLM never decides whether a sender is legitimate. Matching and signals are deterministic, and the human makes the decision.
 - Replies go only to approved shipper addresses. Nothing is sent to the sender of a blocked message.
 
@@ -494,7 +597,7 @@ Shippers are discovered from the inbox, not configured in advance.
 
 Any email that triage can't label with confidence, and any email a human wants to look at, appears in the **Inbox** page of the UI.
 
-- **Tabs:** RFP, Pricing, Shipper, Other, Needs review.
+- **Tabs:** All, Needs review, RFP, Pricing, Shipper, Other, each with a count.
 - **Each email shows:** the full text, headers, attachments, sender, authentication signals, the agent's label, confidence, the threshold used, reasoning, and the evidence spans highlighted in the text.
 - **Actions:** mark the email as an RFP, a pricing reply, a shipper reply, or other. The human's choice is recorded with the reviewer's name. Processing then runs the matching node, with `actor = human` in its audit row.
 - **Reference help:** if a human marks an email as a pricing or shipper reply, the UI asks which lane or proposal it belongs to, from a list of open references, and records that link.
@@ -507,7 +610,7 @@ Tables are SQLModel classes in `models/db/`. Domain objects are plain Pydantic m
 
 | Entity | Key fields | Notes |
 |---|---|---|
-| `user_setting` | key, value, changed_by, changed_at | UI-editable settings, such as route priority. Each change is kept. |
+| `user_setting` | key, value, changed_by, changed_at | UI-editable settings: route priority and maximum legs. Each change is kept. |
 | `import_job` | id, source (upload, email_attachment, transit_table), source_ref, file_name, file_hash, sheet_name, mapping, mapping_methods, mapping_confidence, threshold_used, status, created_at | One per file import. Keeps how each column was mapped. |
 | `email_message` | id, message_id (unique), in_reply_to, references, from_address, to_address, subject, body_text, raw_headers, raw_source_path, received_at, sent_at, direction, spf, dkim, dmarc, spam_verdict | Every inbound and outbound email. Keeps the full content so any decision can be re-checked. |
 | `email_attachment` | id, email_message_id, file_name, file_hash, stored_path, import_job_id (nullable) | Attachments, linked to any import they produced |
@@ -517,15 +620,15 @@ Tables are SQLModel classes in `models/db/`. Domain objects are plain Pydantic m
 | `shipper` | id, name, status, approved_by, approved_at, created_at | Status: pending_review, active, blocked |
 | `shipper_address` | id, shipper_id, email (unique), match_source | match_source: approved, linked, suggested. Only approved addresses receive email. |
 | `rfp` | id, rfp_ref (unique), shipper_id (nullable until reviewed), sender_address, subject, import_job_id, received_at, status | Status includes pending_review |
-| `lane` | id, rfp_id, lane_ref (unique), import_job_id, origin, destination, tons, max_transit_days, raw_requirements_text, parsed_requirements, status | Status: parsed, infeasible, routed, priced, quoted, accepted, rejected |
+| `lane` | id, rfp_id, seq, lane_ref (unique, set at ingest), import_job_id, source_row, origin, destination, tons, max_transit_days, raw_requirements_text, parsed_requirements, requirements_notes, requirements_method, requirements_confidence, keyword_services, ambiguous_phrases, status, decline_reason | Status: parsed, infeasible, routed, declined, priced, quoted, accepted, rejected |
 | `flight` | id, import_job_id, origin, destination, transit_days, services (set) | Loaded from the transit table |
 | `route` | id, lane_id, total_transit_days, legs (ordered), services_met, services_unmet, selected, rule_applied, priority_setting | Candidate routes; one is selected per lane |
-| `pricing_request` | id, lane_id, sent_at, message_id, body, status | One per lane |
-| `pricing_response` | id, pricing_request_id, email_message_id, price_per_ton, currency, raw_text, confidence | Parsed from the reply |
+| `pricing_request` | id, lane_id, sent_at, message_id, body, status, attempts | One row per lane; the lanes of one RFP share the Message-ID of the single request email |
+| `pricing_response` | id, pricing_request_id, email_message_id, price_per_ton, currency, unclear, unclear_reason, raw_text, method, confidence, is_current | One row per price received; only the latest per lane is current |
 | `proposal` | id, rfp_id, proposal_ref (unique), status, sent_at, last_sent_at, last_reply_at, message_id, decided_at, decision, reason (nullable), decision_email_id | Status: draft, pending_approval, sent, accepted, rejected. `last_sent_at` drives the waiting time in the UI. |
 | `proposal_lane` | proposal_id, lane_id, route_id, price_per_ton, total_price | Snapshot of what was quoted |
 | `kickoff_meeting` | id, proposal_id, scheduled_for, attendees, ics_ref | Created on acceptance |
-| `checkpoint` | id, rfp_id, type, status, decided_by, decided_at, notes | Human approvals and their outcomes |
+| `checkpoint` | id, rfp_id, type, status, payload, decision, consumed, decided_by, decided_at, notes | Human approvals: what the reviewer saw, what they decided, and whether the graph has applied it |
 | `agent_step` | id, thread_ref, email_message_id (nullable), import_job_id (nullable), node, actor (agent, human, system), action, source_ref, input_snapshot, reasoning, evidence, confidence, threshold, model, model_params, output, langfuse_trace_id, created_at | The audit trail and the orchestration panel. Every row has a source and a reasoning. |
 | LangGraph checkpoint tables | managed by LangGraph's PostgreSQL checkpointer | Persist paused runs |
 
@@ -556,8 +659,8 @@ Settings from `.env` are not stored in the database. The model name and paramete
 
 ### 10.3 Pricing Team (external, one address)
 
-1. Receives one pricing request email per lane, each with its lane reference.
-2. Replies with a price per ton for that lane, keeping the lane reference in the subject. The reply may be text or a spreadsheet. The simulator includes replies with missing references, missing lanes, odd column names, or unusual wording.
+1. Receives one pricing request email per RFP, listing every lane with its lane reference (also attached as CSV).
+2. Replies with a price per ton per lane, keeping the references. It may reply in several emails, each covering some lanes; the latest price for a lane wins. The reply may be text or a spreadsheet. The simulator includes replies with missing references, missing lanes, odd column names, or unusual wording.
 
 ### 10.4 Agents (system)
 
@@ -567,13 +670,13 @@ Settings from `.env` are not stored in the database. The model name and paramete
 
 **Reference matcher (deterministic).** Links a reply to its RFP, lane, or proposal using reference codes and the expected-sender rule (D10). Mismatches go to review.
 
-**Requirement parser (deterministic rules, then LLM).** Applies keyword rules to requirement text first. The LLM handles what the rules don't cover, and returns a `RequirementExtraction`. Ambiguous output goes to the requirement confirmation checkpoint, and is not guessed.
+**Requirement parser (LLM, keyword cross-check).** The LLM reads every lane's requirement text in batches and returns services from the fixed enum plus free-text notes. Keyword rules check each result; a disagreement, an ambiguous phrase, or a failed LLM call sends the lane to the requirement confirmation checkpoint. Nothing is guessed.
 
 **Shipper matcher (deterministic).** Matches the RFP's sender to a shipper record, using the rules in section 8.10. An unknown sender creates a pending shipper and pauses the run for review. No LLM is involved.
 
 **Route planner (deterministic).** Finds all candidate routes within the limits, marks each with its unmet services, and selects one by the route priority setting. A lane with no feasible route is marked infeasible and goes to the override checkpoint.
 
-**Pricing coordinator (email).** Creates a lane reference for each lane after Checkpoint 1 approval, then sends one pricing request per lane. Lanes with no reply are followed up.
+**Pricing coordinator (email).** Registers each lane's reference after Checkpoint 1 approval, then sends one pricing request for the RFP. When lanes are still missing, the reviewer can send a follow-up listing only those lanes, or enter prices; after the maximum number of follow-ups, the pricing review checkpoint opens.
 
 **Pricing reply parser (deterministic for tables, LLM for text).** Returns a `PricingReplyExtraction` for each reply. Prices are matched to lanes by reference, which the reference matcher has already checked. Missing or unclear prices go to a human.
 
@@ -616,16 +719,16 @@ flowchart TD
     C --> D{"Ambiguous wording?"}
     D -- "Yes" --> H1["Human: confirm requirements"]
     H1 --> E
-    D -- "No" --> E["Routing engine: plan routes"]
+    D -- "No" --> E["Routing engine: plan routes (waits for a transit table upload if none)"]
     E --> F{"Any lane infeasible?"}
     F -- "Yes" --> H2["Human: decline or override lane"]
     H2 --> G
     F -- "No" --> G["CHECKPOINT 1: approve route plan"]
-    G --> I["Email: pricing request per lane, with lane reference"]
+    G --> I["Email: one pricing request per RFP, lane references inside"]
     I --> PR
     PR --> K["Parse pricing reply: table or LLM"]
     K --> L{"Every lane priced?"}
-    L -- "No" --> N["Follow-up email"]
+    L -- "No" --> N["Human: send follow-up for missing lanes, or enter prices"]
     N --> PR
     L -- "Yes" --> O["LLM: draft quote with proposal reference"]
     O --> P["CHECKPOINT 2: approve quote"]
@@ -641,6 +744,7 @@ flowchart TD
     ANS --> SR2
     V -- "Reject" --> REJ["Record rejection; reason if given"]
     V -- "Accept" --> W["Kickoff meeting and SQL write"]
+    W --> KA["Human: approve kickoff time; invite sent"]
 ```
 
 ## 12. Human checkpoints
@@ -650,12 +754,17 @@ flowchart TD
 | Inbox review | Triage is low confidence, or a reference came from the wrong sender | Full email, headers, attachments, label, confidence, threshold, reasoning, evidence | Label as RFP, pricing reply, shipper reply, or other; pick the lane or proposal it belongs to | Processing of that email |
 | Column mapping review | An import's headers aren't mapped with confidence | Original headers, sample values, proposed mapping with reasoning | Confirm, correct any column, or reject the file | Using that file's rows |
 | New shipper review | Sender matches no approved shipper | Prefilled form: name, address, domain, parsed lanes, spam and authentication signals | Approve as new shipper, link to an existing shipper, or block the sender | Everything for that RFP, including any email |
-| Requirement confirmation | Requirement parser is ambiguous | Raw text, proposed services, ambiguous phrases | Confirm, edit services | Route planning for that lane |
+| Requirement confirmation | Requirement parser is ambiguous, or the LLM and keyword rules disagree | Raw text, proposed services, notes, the disagreement | Confirm, edit services | Route planning for that lane |
+| Transit table required | Routing starts and no transit table is loaded | What is missing | Upload the transit table on the Imports page | Route planning for every waiting RFP |
 | Lane override | Lane is infeasible | Reason, nearest partial routes | Decline lane, or accept a partial route | Pricing for that lane |
-| CHECKPOINT 1: Route plan | All lanes routed or declined | Selected route per lane, unmet services, priority setting used | Approve, edit a route, decline a lane | Pricing requests |
+| CHECKPOINT 1: Route plan | All lanes routed or declined | Selected route per lane, unmet services, priority and max-legs settings used | Approve, edit a route, decline a lane, re-plan with current settings, or close the RFP | Pricing requests |
+| Pricing review | Reviewer chooses to enter prices, or follow-ups run out | Missing and unclear lanes, last price and reply text | Enter a price per ton, or decline the lane | The quote draft |
 | CHECKPOINT 2: Quote | Quote drafted | Full quote email and prices | Approve, edit text or price, reject | Sending to shipper |
 | Clarification approval | Shipper's reply has no proposal reference, or an unclear decision | Shipper's reply, the drafted clarification | Approve, edit, or skip | Sending the clarification |
-| Shipper question | Reply classified as question | Shipper's question | Answer (drafted by agent, edited by human) | Acceptance |
+| Shipper question | Reply classified as question | Shipper's question | Answer (drafted by agent, edited by human), or don't send | Acceptance |
+| Kickoff approval | Proposal accepted and stored | Meeting time, attendees | Send the invite, change the time, or don't send | The calendar invite |
+
+Every pending checkpoint is shown on its RFP page with a "Needs you" marker and a form for that checkpoint type. The navigation and status bar count everything waiting on a person, and a warning appears when approving would send email while the app mailbox isn't configured.
 
 ## 13. Agent Orchestration panel
 
@@ -669,6 +778,8 @@ The panel is the main way reviewers see what the system is doing.
 
 Steps come from the `agent_step` table and are pushed over WebSocket.
 
+The panel is docked on the right of every page, focused on the RFP in view (or one lane, after clicking it), the inbox, or all activity. A full Orchestration page shows the same timeline with RFP, lane, node, and status filters.
+
 ## 14. API surface
 
 Request and response models are in `models/api/request/` and `models/api/response/`, one module per endpoint.
@@ -676,8 +787,9 @@ Request and response models are in `models/api/request/` and `models/api/respons
 | Method | Path | Request model | Response model | Purpose |
 |---|---|---|---|---|
 | POST | `/imports` | `ImportFileRequest` | `ImportJobResponse` | Upload a CSV or Excel file and start mapping |
+| GET | `/imports` | none | `list[ImportJobResponse]` | Recent imports |
 | GET | `/imports/{import_id}` | none | `ImportJobResponse` | Import status, mapping, and validation errors |
-| POST | `/imports/{import_id}/mapping/decision` | `MappingDecisionRequest` | `ImportJobResponse` | Confirm or correct column mapping |
+| POST | `/imports/{import_id}/mapping/decision` | `MappingDecisionRequest` | `ImportJobResponse` | Choose the sheet, confirm or correct the column mapping, or reject the file; resumes any RFP waiting on it |
 | GET | `/inbox` | none (filters as query params) | `InboxListResponse` | Emails by label and status |
 | GET | `/inbox/{message_id}` | none | `InboxItemResponse` | One email with its triage, attachments, evidence, and threshold |
 | POST | `/inbox/{message_id}/triage` | `ManualTriageRequest` | `ManualTriageResponse` | Human labels an email, links it to a reference, and processes it |
@@ -690,12 +802,20 @@ Request and response models are in `models/api/request/` and `models/api/respons
 | POST | `/rfps/{rfp_ref}/checkpoints/{checkpoint_id}/decision` | `CheckpointDecisionRequest` | `CheckpointResponse` | Approve, edit, or reject; resumes the graph |
 | GET | `/rfps/{rfp_ref}/proposal` | none | `ProposalResponse` | Proposal with sent time, last reply time, days waiting, and decision |
 | POST | `/rfps/{rfp_ref}/shipper/decision` | `ShipperDecisionRequest` | `ShipperDecisionResponse` | Approve as new shipper, link to an existing one, or block; resumes the graph |
-| GET | `/rfps/{rfp_ref}/steps` | none | `AgentStepListResponse` | Audit trail for one RFP |
+| GET | `/rfps/{rfp_ref}/steps` | none | `AgentStepListResponse` | Audit trail for one RFP (optional lane filter) |
+| POST | `/rfps/{rfp_ref}/actions` | `RfpActionRequest` | none | Send a pricing follow-up, open the pricing review, or retry a run that stopped on an error |
+| PUT | `/rfps/{rfp_ref}/kickoff` | `KickoffRescheduleRequest` | `ProposalResponse` | Reschedule the kickoff and send an updated invite |
+| GET | `/rfps/{rfp_ref}/kickoff.ics` | none | calendar file | Download the invite |
+| GET | `/steps` | none (filters as query params) | `AgentStepListResponse` | Audit trail across RFPs, for the full Orchestration page |
+| GET | `/attachments/{attachment_id}` | none | file | Download an email attachment |
+| GET | `/config`, `/health` | none | JSON | Read-only settings for the UI; poller status |
+| POST | `/dev/inject-email` | `InjectEmailRequest` | message ID | Development only (`DEV_EMAIL_INJECTION`): process a simulated inbound email |
 | GET | `/shippers` | none | `ShipperListResponse` | Known shippers, their status, and their addresses |
 | WS | `/rfps/{rfp_ref}/ws` | none | `AgentStep` stream | Live steps for one RFP |
 | WS | `/inbox/ws` | none | `InboxChange` stream | Live inbox changes |
+| WS | `/steps/ws` | none | every event | All steps and inbox changes; the UI's single live connection |
 
-The simulator is not part of the API. It talks to the email accounts directly.
+In the email paths, `{message_id}` is the stored email's numeric ID. The simulator talks to the email accounts directly, except in inject mode, which uses only `/dev/inject-email` and reads app data through the API.
 
 ## 15. Error handling
 
@@ -710,11 +830,13 @@ The simulator is not part of the API. It talks to the email accounts directly.
 | Pricing reply with no reference and no matching thread | Labeled `needs_review`; not accepted automatically |
 | Shipper reply with no proposal reference, or unclear decision | Clarification request drafted; a human approves it before it is sent |
 | Shipper reject or accept with no reason | Accepted; reason stored as null. No clarification. |
-| Pricing reply missing a lane | Follow-up email; after a set number of attempts, flagged for a human |
+| Pricing reply missing a lane | The reviewer sends a follow-up for the missing lanes; after `PRICING_FOLLOWUP_MAX_ATTEMPTS`, the pricing review checkpoint opens |
 | Pricing reply has an unclear price or unit | Flagged for a human; not guessed |
 | Lane has no feasible route | Marked infeasible; sent to the override checkpoint |
 | Email send fails | Node retries with backoff; after repeated failure, the run pauses and the reviewer is alerted |
-| Gmail rejects a login or hits a limit | Poller stops, the audit trail records the error, and the reviewer is alerted |
+| App mailbox not configured when an email must be sent | The run pauses with an error at that step; the reviewer sets up the mailbox and uses Retry |
+| Invalid email provider settings | The poller starts disabled with the reason shown in the UI status bar; sending fails with the same reason |
+| The mail server rejects a login or hits a limit | Poller stops, the audit trail records the error, and the reviewer is alerted |
 | Anthropic API error or rate limit | Node retries with backoff; after repeated failure, the run pauses and the reviewer is alerted |
 | Database write fails during acceptance | Transaction rolled back; proposal kept as "accepted, not stored" and the reviewer alerted |
 | Sender matches no approved shipper | Run pauses at the new shipper review; nothing is sent |
@@ -737,12 +859,16 @@ The simulator is not part of the API. It talks to the email accounts directly.
 - **Graph:** tests that run the graph through each checkpoint and resume it, and that check no email is sent without a recorded approval.
 - **End to end:** one lane, then the full 100-lane sample, with the simulator playing the pricing team, the shipper, and other senders, and including a renamed-column spreadsheet.
 - **Observability:** a test that confirms each run produces a Langfuse trace with the expected spans.
+- **Simulator:** every scenario parses and renders, and simulator-driven tests run an RFP from the inject transport to acceptance against the API.
+- **Frontend:** unit tests (Vitest) for the formatting and live-merge helpers; type check and production build in CI.
+
+**Linting and CI.** pre-commit runs on every commit: whitespace and file checks, ruff (lint and format) and mypy for Python, and Prettier, ESLint, and tsc for the frontend. GitHub Actions runs on every push and pull request to `main` with three jobs: the same pre-commit hooks on all files, the Python tests, and the frontend type check, lint, format check, tests, and build. CI only; nothing is published.
 
 ## 17. Build plan for the submission
 
 Priority order, aiming for a working end-to-end path first:
 
-1. Gmail round trip: app and pricing accounts, app password setup, a script that sends and reads one email. Do this first, because it depends on Google and cannot be fixed later.
+1. Email round trip: app and pricing accounts, app password setup, a script that sends and reads one email. Do this first, because it depends on the mail provider and cannot be fixed later.
 2. uv workspace, Pydantic models for the domain and API, the `LlmDecision` base, settings loaded from `.env`, and the SQLModel tables.
 3. Routing engine and transit table loader, with tests. This is pure code and has no dependencies on the rest.
 4. File import with deterministic header matching, validation, and tests.
@@ -772,8 +898,8 @@ Anything not reached by the deadline is documented as future work in this doc ra
 | Several RFPs interleave and their state gets mixed | One LangGraph thread per RFP, keyed by RFP reference; concurrency test in section 16 |
 | Shippers don't reply for a long time, and the app shows no progress | Waiting time shown in the UI; a human decides whether to chase |
 | Anthropic rate limits or cost slow down a demo | Deterministic steps run first; LLM calls are limited to the cases listed in D1; model is set in `.env` so a cheaper model can be swapped in |
-| Gmail blocks, limits, or spam-filters the demo | Test the round trip first; keep a fallback that writes simulator replies directly into the inbox |
-| Many integrated tools (React, FastAPI, LlamaIndex, LangGraph, Langfuse, Anthropic) plus Gmail and PostgreSQL take longer than the deadline | Build plan order above; start with the Gmail round trip and the routing engine, which have no dependencies on the rest |
+| The mail provider blocks, limits, or spam-filters the demo | Test the round trip first (`scripts/simulator/roundtrip.py`, which checks the spam folder too); switch provider in `.env` if needed; the simulator's inject transport writes inbound emails directly into the app without a mailbox |
+| Many integrated tools (React, FastAPI, LlamaIndex, LangGraph, Langfuse, Anthropic) plus email and PostgreSQL take longer than the deadline | Build plan order above; start with the email round trip and the routing engine, which have no dependencies on the rest |
 | Langfuse or PostgreSQL does not run locally | Confirm Docker Compose starts both before writing any agent code |
 | Spam or spoofed RFPs reach the review queue | Authentication and spam signals on the review form; no reply is sent until a human approves the sender |
 | Audit trail grows large with full email text | Store the raw email once in `email_message`; `agent_step` holds only references and evidence spans |
@@ -785,12 +911,12 @@ All assumptions are listed here. Items marked **(open)** need an answer from the
 
 | # | Topic | Working assumption | Status |
 |---|---|---|---|
-| A1 | Pricing request scope | Pricing is requested per lane, including the route and requested services as context. | (open) Pricing per lane vs. per leg |
-| A2 | Route limits | Routes have at most two legs. | (open) |
+| A1 | Pricing request scope | One pricing email per RFP, listing every lane (route and requested services as context) with its lane reference. Replies may be partial; per-lane state is kept in the database and the latest price per lane wins. | Decided for this build (v0.6); (open) per lane vs. per leg |
+| A2 | Route limits | Maximum legs is a UI setting, default 2 (1 to 4). | Decided for this build (v0.6) |
 | A3 | Connection time | The transit days in the table are treated as the leg's own time, including ground handling. Connections add no extra time, and no buffer is modeled. A per-connection buffer, default zero, can be added later. A route's total transit is the sum of its legs. | Decided for this build; (open) confirm with the client |
 | A4 | Route priority default | Fewest legs, then shortest total transit time. Changeable in the UI. | Decided for this build |
 | A5 | Lowest-cost priority | Listed as an option but disabled until cost data is imported. | Decided for this build |
-| A6 | Partial service availability | Lane goes to a human for review. It is not silently quoted without the unavailable service. | (open) |
+| A6 | Partial service availability | Lane goes to the lane override checkpoint, where a human declines it or accepts the nearest partial route; the quote then states the unmet services. | Decided for this build; (open) confirm with the client |
 | A7 | Shipper decision format | The shipper replies to the proposal email, quoting the proposal reference, with accept or reject. A reason is optional and may be absent. A clarification is requested only when the reference is missing or the decision is unclear. | (open) Confirm the shipper accepts this format |
 | A8 | Shipper reason | Nullable. Extracted from the reply's text with evidence; if the reply gives none, the reason is stored as empty. | Decided for this build |
 | A9 | Waiting time | Measured in calendar days from our last message to the shipper, with the last reply time shown beside it. Shown only; no reminders are sent. | Decided for this build |
@@ -803,10 +929,46 @@ All assumptions are listed here. Items marked **(open)** need an answer from the
 | A16 | Imported files | CSV and Excel files may use any column names. Known aliases are matched first, the LLM maps the rest, and a human confirms anything uncertain. The same process applies to RFPs, transit tables, pricing replies, and email attachments. | Decided for this build |
 | A17 | Import sheets | Excel files with more than one sheet ask the user to pick the sheet. | Decided for this build |
 | A18 | Pricing team address | One address. | Confirmed by the client |
-| A19 | Email accounts | Free Gmail accounts: the app's inbox, one pricing team address, a test shipper account, and an optional test account for other senders. Each uses an app password over SMTP and IMAP. | Decided for this build; verify the setup before Monday |
-| A20 | Simulated parties | The pricing team, a test shipper, and marketing or unknown senders are played by a simulator script that sends presaved emails from test accounts. Real shippers are not simulated. | Decided for this build |
+| A19 | Email accounts | Two free Yahoo Mail accounts: the app's inbox and one pricing team address, each with an app password over SMTP and IMAP. The provider is a `.env` setting (section 8.9). Shippers have no configured account; they are discovered from the inbox. | Decided for this build; verify the setup before Monday |
+| A20 | Simulated parties | The pricing team (over its real mailbox or inject), shippers, and marketing or unknown senders (inject only) are played by a simulator script with presaved emails. A tester can also act as a shipper by emailing the app inbox from any mailbox. | Decided for this build |
 | A21 | Shipper identity | A shipper is identified by its sender address, and a human approves each new one. Domain matches are suggestions only. | Decided for this build |
 | A22 | Inbox scope | The inbox is general purpose and may receive mail unrelated to RFPs. Mail that isn't an RFP, pricing reply, or shipper reply is labeled `other` and shown to a human. | Decided for this build |
 | A23 | Reference codes | Every RFP, lane, and proposal has a unique reference code included in every email we send. Format: `RFP-` plus four random characters; lanes add `-L` and a number; proposals use `PRP-`. Replies must carry the code to be matched automatically. | Confirmed by the client |
-| A24 | Langfuse hosting | Self-hosted with Docker Compose, so nothing depends on a hosted account. | Decided for this build; confirm the Docker image runs locally |
+| A24 | Langfuse hosting | Langfuse Cloud, free tier. Tracing is off when keys are missing. | Decided for this build (v0.6; replaces self-hosting) |
 | A25 | Route data | Routing uses only the transit table we're given. No live schedules or cost data. | Decided for this build |
+| A26 | LLM model | `claude-sonnet-5-5` by default, effort `medium`; changeable in `.env`. | Decided for this build |
+| A27 | Transit table source | Uploaded in the UI only; no seeding. RFPs wait at `transit_table_required` until one is loaded. | Decided for this build |
+| A28 | Kickoff time | Two days after acceptance at 10:00 UTC by default. A time proposed in the shipper's acceptance email overrides it, and the reviewer can change it at kickoff approval or reschedule later in the UI. The invite is sent only after approval. | Decided for this build |
+| A29 | Pricing follow-up | Sent only when a reviewer clicks "Send follow-up"; it lists only the missing lanes. After two follow-ups, the pricing review checkpoint opens. | Decided for this build |
+| A30 | Outbound email without a mailbox | Not supported: there is no development outbox. Inject mode covers inbound mail only. | Decided for this build |
+| A32 | Mail provider | Yahoo Mail by default; switchable through `EMAIL_PROVIDER` with presets or custom servers, no code changes. OAuth-only providers are future work. | Decided for this build (v0.7) |
+| A31 | Lane references | Created at ingest, so every lane has its reference from the start; registered as pricing references after Checkpoint 1. | Decided for this build |
+
+## 20. Change log
+
+**v0.7 (2026-12-05): Yahoo Mail and provider-neutral email.**
+
+- **Provider:** the default mail provider is Yahoo Mail, replacing Gmail (A19, A32).
+- **Code:** the email adapter is provider-neutral.
+  - `SmtpSender` and `ImapReader` replace the Gmail classes.
+  - Every provider detail lives in `integrations/email/config.py`, as presets plus `.env` overrides.
+  - The spam folder is found from server flags.
+- **Switching provider:** a `.env` change (section 8.9).
+- **Status:** `/config` reports the provider in use, and the UI status bar shows it.
+- **Simulator:** `--via gmail` is renamed `--via email`.
+
+**v0.6 (2026-12-05): decisions made while building.** Each is reflected in the sections above.
+
+- **Pricing (A1):** one email per RFP instead of one per lane; partial replies; latest price per lane wins; reviewer-triggered follow-ups for missing lanes only; new `pricing_review` checkpoint.
+- **Requirements (D1):** the LLM reads every lane in batches of about 20, with keyword rules as a cross-check, because keyword-first parsing missed phrasing such as "between 2 and 8 degrees C".
+- **Routing (A2):** maximum legs is a UI setting next to route priority, default 2.
+- **Checkpoints:** added `transit_table_required`, `pricing_review`, and `kickoff_approval`; CP1 gained re-plan and close.
+- **Kickoff (A28):** default time, shipper-proposed time, approval before the invite, UI reschedule.
+- **Langfuse (A24):** Cloud instead of self-hosted; optional project ID for trace links.
+- **LLM calls (§7.2):** native structured output through LlamaIndex `chat()`, an effort setting, and temperature sent only where accepted; model `claude-sonnet-5-5`.
+- **Persistence:** the database engine and repositories live in `ai_workflows/persistence` so `ai_workflows` never imports `backend`.
+- **Simulator (§8.8):** moved to `scripts/simulator/`, with scenarios split by sender (pricing replies in their own folder), plus an inject transport through a dev-only endpoint.
+- **Outbound email (A30):** a real mailbox is required for sending; no development outbox.
+- **Email accounts (A19):** no test shipper or other-sender accounts in `.env`; shippers come only from the inbox, and the simulator injects their mail.
+- **Frontend:** React, TypeScript, Tailwind, and React Query; the orchestration panel is docked on every page and also has a full page.
+- **Quality gates (§16):** pre-commit (ruff, mypy, ESLint, Prettier, tsc) and GitHub Actions CI on push and pull request to `main`.

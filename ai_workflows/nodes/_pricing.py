@@ -10,8 +10,19 @@ from models.db.tables import Lane
 from models.domain.email import AttachmentData
 from models.domain.enums import LaneStatus
 
-CSV_COLUMNS = ["lane_reference", "origin", "destination", "route", "tons", "services_required", "services_unmet",
-               "total_transit_days", "max_transit_days", "price_per_ton", "currency"]
+CSV_COLUMNS = [
+    "lane_reference",
+    "origin",
+    "destination",
+    "route",
+    "tons",
+    "services_required",
+    "services_unmet",
+    "total_transit_days",
+    "max_transit_days",
+    "price_per_ton",
+    "currency",
+]
 
 
 def priceable_lanes(s: Session, rfp_id: int) -> list[Lane]:
@@ -22,12 +33,21 @@ def lane_rows(s: Session, lanes: list[Lane]) -> list[dict]:
     rows = []
     for ln in lanes:
         r = selected_route(s, ln.id)
-        rows.append({"lane_reference": ln.lane_ref, "origin": ln.origin, "destination": ln.destination,
-                     "route": r.path if r else "", "tons": ln.tons,
-                     "services_required": "; ".join(ln.parsed_requirements),
-                     "services_unmet": "; ".join(r.services_unmet) if r else "",
-                     "total_transit_days": r.total_transit_days if r else "", "max_transit_days": ln.max_transit_days,
-                     "price_per_ton": "", "currency": "USD"})
+        rows.append(
+            {
+                "lane_reference": ln.lane_ref,
+                "origin": ln.origin,
+                "destination": ln.destination,
+                "route": r.path if r else "",
+                "tons": ln.tons,
+                "services_required": "; ".join(ln.parsed_requirements),
+                "services_unmet": "; ".join(r.services_unmet) if r else "",
+                "total_transit_days": r.total_transit_days if r else "",
+                "max_transit_days": ln.max_transit_days,
+                "price_per_ton": "",
+                "currency": "USD",
+            }
+        )
     return rows
 
 
@@ -35,9 +55,11 @@ def lane_table_text(rows: list[dict]) -> str:
     lines = []
     for r in rows:
         unmet = f" | NOT available: {r['services_unmet']}" if r["services_unmet"] else ""
-        lines.append(f"{r['lane_reference']} | {r['route']} | {r['tons']} t | services: "
-                     f"{r['services_required'] or 'none'}{unmet} | transit {r['total_transit_days']} d "
-                     f"(max {r['max_transit_days']} d)")
+        lines.append(
+            f"{r['lane_reference']} | {r['route']} | {r['tons']} t | services: "
+            f"{r['services_required'] or 'none'}{unmet} | transit {r['total_transit_days']} d "
+            f"(max {r['max_transit_days']} d)"
+        )
     return "\n".join(lines)
 
 

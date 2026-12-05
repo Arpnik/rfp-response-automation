@@ -230,3 +230,5 @@ frontend/dist/
 #idea
 .idea
 .idea/
+# The Python template above ignores lib/; the frontend keeps code there
+!frontend/src/lib/

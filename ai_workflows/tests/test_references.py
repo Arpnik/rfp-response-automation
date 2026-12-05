@@ -14,8 +14,9 @@ KNOWN = {
 
 
 def m(sender, subject="", body="", header=None):
-    return match_by_reference(message_id="<m1>", sender=sender, subject=subject, body=body, ref_header=header,
-                              known=KNOWN)
+    return match_by_reference(
+        message_id="<m1>", sender=sender, subject=subject, body=body, ref_header=header, known=KNOWN
+    )
 
 
 def test_codes_format():
@@ -74,9 +75,16 @@ def test_thread_match_and_mismatch():
 
 def test_rfp_reference_from_pricing_after_request():
     known = {**KNOWN, "RFP-7Q2K": KnownReference("RFP-7Q2K", ReferenceKind.RFP, SHIPPER, pricing_sender=PRICING)}
-    r = match_by_reference(message_id="<m>", sender=PRICING, subject="Re: [RFP-7Q2K] Pricing request", body="",
-                           ref_header=None, known=known)
+    r = match_by_reference(
+        message_id="<m>",
+        sender=PRICING,
+        subject="Re: [RFP-7Q2K] Pricing request",
+        body="",
+        ref_header=None,
+        known=known,
+    )
     assert r.label == EmailLabel.PRICING_REPLY and r.rule == "rfp_reference_from_pricing"
-    r2 = match_by_reference(message_id="<m>", sender=MARKETING, subject="[RFP-7Q2K]", body="", ref_header=None,
-                            known=known)
+    r2 = match_by_reference(
+        message_id="<m>", sender=MARKETING, subject="[RFP-7Q2K]", body="", ref_header=None, known=known
+    )
     assert r2.label == EmailLabel.NEEDS_REVIEW

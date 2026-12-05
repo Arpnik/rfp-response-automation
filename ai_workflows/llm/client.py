@@ -32,6 +32,7 @@ PROMPT_DIR = Path(__file__).parent / "prompts"
 
 # ---------- prompts ----------
 
+
 @dataclass(frozen=True)
 class PromptTemplate:
     name: str
@@ -59,12 +60,19 @@ def load_prompt(name: str) -> PromptTemplate:
 
 # ---------- LLM factory (overridable in tests) ----------
 
+
 def _default_llm() -> LLM:
     from llama_index.llms.anthropic import Anthropic
 
     s = get_settings()
-    return Anthropic(model=s.llm_model, api_key=s.anthropic_api_key or None, temperature=s.llm_temperature,
-                     max_tokens=s.llm_max_tokens, max_retries=3, timeout=120)
+    return Anthropic(
+        model=s.llm_model,
+        api_key=s.anthropic_api_key or None,
+        temperature=s.llm_temperature,
+        max_tokens=s.llm_max_tokens,
+        max_retries=3,
+        timeout=120,
+    )
 
 
 _llm_factory: Callable[[], LLM] = _default_llm
@@ -78,8 +86,11 @@ def set_llm_factory(factory: Callable[[], LLM] | None) -> None:
 def sent_params(llm: LLM) -> dict[str, Any]:
     """Parameters actually sent; LlamaIndex drops temperature for models that reject it."""
     s = get_settings()
-    params: dict[str, Any] = {"max_tokens": s.llm_max_tokens, "effort": s.llm_effort,
-                              "max_validation_retries": s.llm_max_retries}
+    params: dict[str, Any] = {
+        "max_tokens": s.llm_max_tokens,
+        "effort": s.llm_effort,
+        "max_validation_retries": s.llm_max_retries,
+    }
     model_kwargs = getattr(llm, "_model_kwargs", {})
     if "temperature" in model_kwargs:
         params["temperature"] = model_kwargs["temperature"]
@@ -87,6 +98,7 @@ def sent_params(llm: LLM) -> dict[str, Any]:
 
 
 # ---------- the call ----------
+
 
 def decisions_in(output: BaseModel) -> list[LlmDecision]:
     """An LlmDecision, or a batch whose list field holds LlmDecision items."""
@@ -106,9 +118,13 @@ def summarize(output: BaseModel) -> tuple[float | None, str, list[dict]]:
     if len(items) == 1 and items[0] is output:
         return output.confidence, output.reasoning, [e.model_dump() for e in output.evidence]
     conf = min(i.confidence for i in items)
-    reasoning = f"Batch of {len(items)}; lowest confidence {conf:.2f}. " + " | ".join(
-        i.reasoning for i in items[:5]) + (" …" if len(items) > 5 else "")
+    reasoning = (
+        f"Batch of {len(items)}; lowest confidence {conf:.2f}. "
+        + " | ".join(i.reasoning for i in items[:5])
+        + (" …" if len(items) > 5 else "")
+    )
     return conf, reasoning, [e.model_dump() for i in items for e in i.evidence]
+
 
 @dataclass
 class LlmResult(Generic[T]):
@@ -159,9 +175,13 @@ def structured_call(
     while attempts <= s.llm_max_retries:
         attempts += 1
         try:
-            resp = llm.chat([ChatMessage(role=MessageRole.SYSTEM, content=system),
-                             ChatMessage(role=MessageRole.USER, content=user_text)],
-                            output_config=output_config)
+            resp = llm.chat(
+                [
+                    ChatMessage(role=MessageRole.SYSTEM, content=system),
+                    ChatMessage(role=MessageRole.USER, content=user_text),
+                ],
+                output_config=output_config,
+            )
         except Exception as e:  # API errors are already retried with backoff by the SDK client
             error = f"{type(e).__name__}: {e}"
             break
@@ -181,37 +201,69 @@ def structured_call(
             break
         except ValidationError as e:
             error = f"Output failed validation: {e.errors(include_url=False)}"
-            user_text = (f"{user}\n\nYour previous answer did not validate against the required schema.\n"
-                         f"Error: {error}\nPrevious answer: {text[:4000]}\nReturn a corrected answer.")
+            user_text = (
+                f"{user}\n\nYour previous answer did not validate against the required schema.\n"
+                f"Error: {error}\nPrevious answer: {text[:4000]}\nReturn a corrected answer."
+            )
             if stop == "max_tokens":
                 error = "Output was cut off at max_tokens."
 
     conf, why, evidence = summarize(output) if output is not None else (None, "", [])
     accepted = output is not None and (threshold is None or (conf is not None and conf >= threshold))
-    result = LlmResult(output=output, accepted=accepted, error=error, model=s.llm_model, params=params,
-                       prompt_version=f"{prompt.name}@{prompt.version}", threshold=threshold,
-                       attempts=attempts, usage=usage)
+    result = LlmResult(
+        output=output,
+        accepted=accepted,
+        error=error,
+        model=s.llm_model,
+        params=params,
+        prompt_version=f"{prompt.name}@{prompt.version}",
+        threshold=threshold,
+        attempts=attempts,
+        usage=usage,
+    )
 
-    emit_generation(f"{node}.{action}", model=s.llm_model, model_parameters=params,
-                    input={"system": system, "user": user}, output=output.model_dump(mode="json") if output else error,
-                    usage={"input": usage.get("input_tokens", 0), "output": usage.get("output_tokens", 0)} if usage else None,
-                    metadata={"prompt_version": result.prompt_version, "attempts": attempts,
-                              "latency_s": round(time.time() - started, 2), "threshold": threshold,
-                              "accepted": accepted})
+    emit_generation(
+        f"{node}.{action}",
+        model=s.llm_model,
+        model_parameters=params,
+        input={"system": system, "user": user},
+        output=output.model_dump(mode="json") if output else error,
+        usage={"input": usage.get("input_tokens", 0), "output": usage.get("output_tokens", 0)} if usage else None,
+        metadata={
+            "prompt_version": result.prompt_version,
+            "attempts": attempts,
+            "latency_s": round(time.time() - started, 2),
+            "threshold": threshold,
+            "accepted": accepted,
+        },
+    )
     if record:
         if output is None:
             reasoning = f"LLM call failed after {attempts} attempt(s); sent to a human. {error}"
         elif accepted:
             reasoning = why
         else:
-            reasoning = (f"Confidence {conf:.2f} is below the threshold {threshold:.2f}; "
-                         f"not used automatically. Model reasoning: {why}")
-        record_step(node, action, actor=Actor.AGENT,
-                    status=StepStatus.DONE if output is not None else StepStatus.ERROR,
-                    source_ref=source_ref, reasoning=reasoning, thread_ref=thread_ref, lane_ref=lane_ref,
-                    email_message_id=email_message_id, import_job_id=import_job_id,
-                    evidence=evidence, confidence=conf, threshold=threshold,
-                    model=s.llm_model, model_params={**params, "usage": usage, "attempts": attempts},
-                    prompt_version=result.prompt_version,
-                    output=output.model_dump(mode="json") if output else {"error": error})
+            reasoning = (
+                f"Confidence {conf:.2f} is below the threshold {threshold:.2f}; "
+                f"not used automatically. Model reasoning: {why}"
+            )
+        record_step(
+            node,
+            action,
+            actor=Actor.AGENT,
+            status=StepStatus.DONE if output is not None else StepStatus.ERROR,
+            source_ref=source_ref,
+            reasoning=reasoning,
+            thread_ref=thread_ref,
+            lane_ref=lane_ref,
+            email_message_id=email_message_id,
+            import_job_id=import_job_id,
+            evidence=evidence,
+            confidence=conf,
+            threshold=threshold,
+            model=s.llm_model,
+            model_params={**params, "usage": usage, "attempts": attempts},
+            prompt_version=result.prompt_version,
+            output=output.model_dump(mode="json") if output else {"error": error},
+        )
     return result

@@ -9,8 +9,10 @@ from models.llm.outputs import EmailTriage
 DATA = Path(__file__).resolve().parents[2] / "data" / "Air_Freight_RFP_Mock_Data.xlsx"
 PRICING, SHIPPER, PROMO = "pricing@x.com", "maya@shipper.com", "deals@promo.com"
 CTX = TriageContext(
-    known_refs={"RFP-7Q2K-L03": KnownReference("RFP-7Q2K-L03", ReferenceKind.LANE, PRICING),
-                "PRP-ABCD": KnownReference("PRP-ABCD", ReferenceKind.PROPOSAL, SHIPPER)},
+    known_refs={
+        "RFP-7Q2K-L03": KnownReference("RFP-7Q2K-L03", ReferenceKind.LANE, PRICING),
+        "PRP-ABCD": KnownReference("PRP-ABCD", ReferenceKind.PROPOSAL, SHIPPER),
+    },
     sent_ids={"<q1@app>": KnownReference("PRP-ABCD", ReferenceKind.PROPOSAL, SHIPPER)},
     blocked_senders={"spam@bad.com"},
     threshold=0.85,
