@@ -1,15 +1,18 @@
 """GET/PUT /settings/route-priority (design §3, §14). Max legs is stored next to it (user decision)."""
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, col, select
 
 from ai_workflows.integrations.email.config import EmailConfigError, mail_server
+from ai_workflows.observability.langfuse_client import trace_log_path, tracing_mode
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.repo import aware, get_setting, routing_settings, set_setting
 from backend.app.persistence.session import get_session
 from models.api.request.route_priority import RoutePrioritySettingRequest
 from models.api.response.route_priority import PriorityOption, RoutePrioritySettingResponse
-from models.config.settings import get_settings
+from models.config.settings import REPO_ROOT, get_settings
 from models.config.user_settings import MAX_LEGS_KEY, ROUTE_PRIORITY_KEY, ROUTE_PRIORITY_LABELS
 from models.db.tables import Flight, UserSetting
 from models.domain.enums import Actor, RoutePriority
@@ -74,9 +77,19 @@ def put_route_priority(
 config_router = APIRouter(tags=["config"])
 
 
-def _provider_label() -> str:
+def _repo_relative(path: Path) -> str:
     try:
-        srv = mail_server()
+        return str(path.resolve().relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
+
+
+def _provider_label() -> str | None:
+    address = get_settings().app_email
+    if not address:
+        return None
+    try:
+        srv = mail_server(address)
         return f"{srv.name} ({srv.imap_host})"
     except EmailConfigError as e:
         return f"misconfigured: {e}"
@@ -100,6 +113,8 @@ def config(s: Session = Depends(get_session)) -> dict:
             if st.langfuse_enabled and st.langfuse_project_id
             else None
         ),
+        "tracing": tracing_mode(),
+        "trace_log": None if tracing_mode() == "langfuse" else _repo_relative(trace_log_path()),
         "dev_email_injection": st.dev_email_injection,
         "flights_loaded": len(s.exec(select(Flight.id).where(Flight.active == True)).all()),
         "poll_seconds": st.email_poll_seconds,

@@ -14,11 +14,13 @@ const ACTOR_DOT: Record<AgentStep['actor'], string> = {
 export function Timeline({
   filter,
   traceUrl,
+  traceLog,
   compact,
   newestFirst,
 }: {
   filter: StepFilter;
   traceUrl?: string | null;
+  traceLog?: string | null;
   compact?: boolean;
   newestFirst?: boolean;
 }) {
@@ -40,7 +42,13 @@ export function Timeline({
     <div className="space-y-1.5">
       {newestFirst && <WaitingMarker step={last} />}
       {ordered.map((s, i) => (
-        <StepRow key={s.id ?? `${s.created_at}-${i}`} step={s} traceUrl={traceUrl} compact={compact} />
+        <StepRow
+          key={s.id ?? `${s.created_at}-${i}`}
+          step={s}
+          traceUrl={traceUrl}
+          traceLog={traceLog}
+          compact={compact}
+        />
       ))}
       {!newestFirst && <WaitingMarker step={last} />}
       <div ref={bottom} />
@@ -67,10 +75,12 @@ function WaitingMarker({ step }: { step: AgentStep }) {
 export function StepRow({
   step,
   traceUrl,
+  traceLog,
   compact,
 }: {
   step: AgentStep;
   traceUrl?: string | null;
+  traceLog?: string | null;
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -113,12 +123,20 @@ export function StepRow({
           </div>
         </div>
       </button>
-      {open && <StepDetail step={step} traceUrl={traceUrl} />}
+      {open && <StepDetail step={step} traceUrl={traceUrl} traceLog={traceLog} />}
     </div>
   );
 }
 
-function StepDetail({ step, traceUrl }: { step: AgentStep; traceUrl?: string | null }) {
+function StepDetail({
+  step,
+  traceUrl,
+  traceLog,
+}: {
+  step: AgentStep;
+  traceUrl?: string | null;
+  traceLog?: string | null;
+}) {
   return (
     <div className="space-y-2 border-t border-slate-100 px-3 py-2">
       <Detail label="Source">{step.source_ref}</Detail>
@@ -176,7 +194,10 @@ function StepDetail({ step, traceUrl }: { step: AgentStep; traceUrl?: string | n
               Open Langfuse trace ↗
             </a>
           ) : (
-            <span className="font-mono text-slate-500">trace {step.langfuse_trace_id}</span>
+            <span className="font-mono text-slate-500">
+              trace {step.langfuse_trace_id}
+              {traceLog && ` · in ${traceLog}`}
+            </span>
           )}
         </Detail>
       )}

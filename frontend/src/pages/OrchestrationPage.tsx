@@ -125,6 +125,7 @@ export function OrchestrationPage() {
         key={JSON.stringify(filter)}
         filter={filter}
         traceUrl={config.data?.langfuse_trace_url}
+        traceLog={config.data?.trace_log}
         newestFirst
       />
     </div>

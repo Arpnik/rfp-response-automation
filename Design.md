@@ -36,7 +36,7 @@ The client's inbox is general purpose. It receives RFPs, pricing replies, shippe
 
 **Non-goals (for this version)**
 
-- Paid or production email infrastructure. This version uses free Yahoo Mail accounts over standard SMTP and IMAP. The provider is a `.env` setting, so another mailbox provider can be swapped in without code changes (section 8.9).
+- Paid or production email infrastructure. This version uses free Yahoo Mail accounts over standard SMTP and IMAP. The mail servers are picked from each account's address, so another mailbox provider can be swapped in by changing the addresses only (section 8.9).
 - Live schedule or cost data. Routing uses only the transit table we're given.
 - Multi-tenant auth or multiple RFP teams using the app at once. One team uses the UI.
 - Automatic replies to anything labeled `other`. Those emails are only shown to a human.
@@ -58,8 +58,7 @@ Settings fall into two groups. The split matters because some values are set by 
 | `LLM_MAX_TOKENS` | Output token limit per call |
 | `LLM_MAX_RETRIES` | Validation retries per call. Default `1`. |
 | `TRIAGE_MIN_CONFIDENCE` | Minimum LLM confidence to accept a triage label. Default `0.85`, tuned after testing. |
-| `EMAIL_PROVIDER` | Mail provider preset: `yahoo` (default), `gmail`, `aol`, `icloud`, `zoho`, `fastmail`, or `custom` (section 8.9) |
-| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_SECURITY`, `EMAIL_IMAP_HOST`, `EMAIL_IMAP_PORT`, `EMAIL_SPAM_FOLDER` | Optional overrides of the preset; required for `custom` |
+| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_SECURITY`, `EMAIL_IMAP_HOST`, `EMAIL_IMAP_PORT`, `EMAIL_SPAM_FOLDER` | Optional. Needed only for an address whose domain has no preset; they win over a preset when set (section 8.9) |
 | `APP_EMAIL`, `APP_EMAIL_PASSWORD` | App inbox (address and app password) |
 | `PRICING_EMAIL`, `PRICING_EMAIL_PASSWORD` | Pricing team address. The app needs only the address; the password is used by the simulator to reply as the pricing team. |
 | `EMAIL_POLL_SECONDS`, `EMAIL_POLLER_ENABLED` | How often the backend reads the app inbox (default 30 s), and a switch to turn polling off |
@@ -67,8 +66,9 @@ Settings fall into two groups. The split matters because some values are set by 
 | `PRICING_FOLLOWUP_MAX_ATTEMPTS` | Follow-ups to the pricing team before the pricing review checkpoint opens. Default `2`. |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `STORAGE_DIR` | Where original files, raw emails, attachments, and .ics files are stored. Default `storage/`. |
-| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Langfuse Cloud connection. Tracing is off when the keys are empty. |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Optional Langfuse Cloud connection. With empty keys, traces go to the local trace log (section 7.3). |
 | `LANGFUSE_PROJECT_ID` | Optional. Lets the orchestration panel link each step to its Langfuse trace. |
+| `TRACE_LOG_DIR`, `TRACE_LOG_MAX_MB`, `TRACE_LOG_BACKUPS` | Local trace log location (default `logs/`), rotation size (default 10 MB), and rotated files kept (default 5) |
 
 The model name and its parameters are in `.env` so they can be changed without a code change. Each LLM call records the model and parameters it used, so a result can be reproduced later.
 
@@ -101,8 +101,8 @@ The model name and its parameters are in `.env` so they can be changed without a
 │   LangGraph graph, one thread per RFP reference  │◄►│  app tables, agent_step │
 │   nodes (section 7.4) and deterministic tools    │  │  LangGraph checkpoints  │
 │   llm/ (LlamaIndex + Anthropic)                  │──► Anthropic API
-│   observability/ (agent_step + Langfuse)         │──► Langfuse Cloud
-│   integrations/email: SmtpSender, ImapReader,    │◄─► Mail provider (Yahoo by default):
+│   observability/ (agent_step + tracing)          │──► Langfuse Cloud, or logs/traces.log
+│   integrations/email: SmtpSender, ImapReader,    │◄─► Mail provider (from the address; Yahoo):
 │     provider presets in config.py                │      app inbox, pricing team
 └──────────────────────────────────────────────────┘
 models: every Pydantic and SQLModel class, imported by all Python packages
@@ -112,7 +112,7 @@ scripts/simulator: plays the pricing team (real mailbox or inject) and shippers 
 - Inbound mail is read over IMAP by the poller, stored once, triaged, and either starts an RFP thread or resumes the one it belongs to.
 - Outbound mail always goes through the outbox, which adds the reference markers and stores the message.
 - A human decision is recorded on its `checkpoint` row first, and only then does the backend resume the thread.
-- Every node writes `agent_step` rows. These are pushed live to the UI and traced in Langfuse.
+- Every node writes `agent_step` rows. These are pushed live to the UI, and traced in Langfuse or, without Langfuse keys, in the rolling local trace log.
 
 ### 4.1 Components
 
@@ -127,10 +127,10 @@ scripts/simulator: plays the pricing team (real mailbox or inject) and shippers 
 | Reference matching | Python, deterministic | Links each reply to its RFP, lane, or proposal using reference codes and expected sender addresses |
 | Routing engine | Python, deterministic | Route search and requirement matching against the transit table. No LLM. |
 | Shipper matching | Python, deterministic | Matches each RFP sender to a shipper record; flags unknown senders and collects spam and authentication signals |
-| Email integration | Python, standard SMTP and IMAP; provider presets (Yahoo Mail by default) | Sends from the app account; reads the whole inbox. The provider is chosen in `.env`. |
+| Email integration | Python, standard SMTP and IMAP; provider presets (Yahoo Mail by default) | Sends from the app account; reads the whole inbox. Servers are picked from each account's address. |
 | Simulator | Python script in `scripts/simulator/` | Sends presaved emails from test accounts (or injects them through the dev endpoint): pricing replies, shipper replies, RFPs, marketing and price questions |
 | Calendar integration | Logged event plus .ics export | Kickoff meeting creation |
-| Observability | Langfuse Cloud (free tier) | Traces for LLM calls, LangGraph nodes, and email actions |
+| Observability | Langfuse Cloud (free tier, optional); rolling local JSON log otherwise | Traces for LLM calls, LangGraph nodes, and email actions |
 | Database | PostgreSQL (SQLite for quick local tests) via SQLModel | Emails, imports, triage results, references, proposals, decisions, audit trail, LangGraph checkpoints |
 | Runtime | Docker Compose | Runs PostgreSQL, the backend, and the frontend (built app served by nginx, which forwards `/api` and WebSockets to the backend). The backend image is built from the repo root so it can include `models/` and `ai_workflows/`. |
 | Quality gates | pre-commit, GitHub Actions | ruff and mypy for Python; ESLint, Prettier, and tsc for the frontend; run on every commit and in CI |
@@ -232,7 +232,7 @@ rfp-response-automation/
 │   ├── integrations/
 │   │   ├── email/                  provider presets (config.py), SMTP sender, IMAP reader, inbox processing, outbox
 │   │   └── calendar/               kickoff meeting and .ics export
-│   ├── observability/              Langfuse client, span helpers, agent_step recorder, event bus
+│   ├── observability/              tracing (Langfuse or local log), agent_step recorder, event bus
 │   └── tests/
 │
 ├── models/                         ALL Pydantic models, shared by every folder above
@@ -357,7 +357,7 @@ Every LLM call follows one pattern:
 2. Call the model through LlamaIndex's Anthropic `chat()`, with the JSON schema of a Pydantic output class from `models/llm/` as Anthropic's native structured-output format, and the effort level from `.env`.
 3. Validate the reply against the class. If validation fails, retry up to `LLM_MAX_RETRIES` with the error message. If that fails too, or the model refuses or the API errors, the node sends the input to a human. (LlamaIndex's `structured_predict` is not used: it discards token usage and fixes the output limit, and forced tool choice is rejected by current Claude models.)
 4. Compare the returned confidence with the threshold. Below the threshold, the result is not used automatically; it goes to the review queue.
-5. Record the model, parameters, prompt version, and output in the audit trail and in Langfuse.
+5. Record the model, parameters, prompt version, and output in the audit trail and in the trace (Langfuse, or the local trace log).
 
 **Base decision type.** Every LLM output class extends `LlmDecision`, which has three required fields:
 
@@ -384,13 +384,20 @@ For a batch output, the step records the lowest confidence in the batch, and eac
 
 The fixed services enum is: `FRAGILE_HANDLING`, `DANGEROUS_GOODS`, `HIGH_VALUE_SECURITY`, `OVERSIZED_CARGO`, `TEMPERATURE_CONTROLLED_2_8C`, `STANDARD_GENERAL_CARGO`.
 
-### 7.3 Observability with Langfuse
+### 7.3 Observability: Langfuse, or a local trace log
 
 - Every RFP run is one Langfuse trace, with `session_id` set to the RFP reference so all runs for one RFP group together.
 - Each LangGraph node is a span. Each LlamaIndex call is a generation, with model, prompt version, output, confidence, token counts, and latency.
 - Each email send, each poll, each file import, and each triage decision is a span, with the Message-ID, file name, and reference codes as metadata.
 - The routing engine's output for each lane is attached to the lane's span, so a developer can see why a route was chosen.
-- Langfuse runs on Langfuse Cloud (free tier). The host and keys are set in `.env`; with no keys, tracing is off and nothing else changes.
+- Langfuse runs on Langfuse Cloud (free tier). The host and keys are set in `.env`.
+- **Langfuse is optional.** With no keys, the app runs normally and writes the same traces, spans, and generations to a rolling local log, `TRACE_LOG_DIR/traces.log`.
+  - Format: one JSON line per event, with `ts`, `kind` (trace, span, generation, trace_end), `trace_id`, `session_id` (the RFP reference), `name`, input, output, metadata, and for generations the model, parameters, and token usage.
+  - Size: long fields are cut at 20,000 characters. The file rotates at `TRACE_LOG_MAX_MB` and keeps `TRACE_LOG_BACKUPS` old files.
+  - Each `agent_step` still records its trace ID, so a step in the panel can be found in the file.
+- **Failures fall back too.** If the keys are set but Langfuse fails to start or to create a trace, that run is written to the local log. If the log folder can't be written, events go to the backend's own log.
+- **Tracing never raises.** No tracing failure reaches a node.
+- **Status:** `/config` reports `tracing` (`langfuse` or `local`) and the log path, and the UI status bar shows which one is in use.
 
 Langfuse is for developers and cost tracking. The Agent Orchestration panel is for reviewers, and reads from `agent_step`.
 
@@ -461,7 +468,7 @@ App ◀──IMAP── Any sender         RFPs, shipper replies, pricing replie
 
 `ai_workflows/integrations/email/` contains:
 
-- `config.py`: the only provider-specific code. It holds the provider presets and the provider-neutral constants (reference header, retries, fetch window); `mail_server()` resolves the settings in force (section 8.9).
+- `config.py`: the only provider-specific code. It holds the provider presets, the domain-to-preset table, and the provider-neutral constants (reference header, retries, fetch window). `mail_server(address)` returns the servers for one account (section 8.9).
 - `client.py`: `SmtpSender.send(OutboundEmail) -> (message_id, message)`, over SMTP with implicit TLS or STARTTLS as the provider requires (Yahoo: `smtp.mail.yahoo.com`, port 465, SSL). It retries with backoff.
 - `reader.py`: `ImapReader.fetch_new() -> list[InboundEmail]`, over IMAP with TLS (Yahoo: `imap.mail.yahoo.com`, port 993), reading the whole INBOX from any sender, and optionally the spam folder. It stores the full text, raw headers, and attachments. It sends the IMAP `ID` command where the server supports it, which Yahoo expects.
 - `inbox.py`: stores each inbound email once, triages it, links it, and starts an RFP run or resumes the run a reply belongs to. The same path handles a human's manual triage.
@@ -469,7 +476,7 @@ App ◀──IMAP── Any sender         RFPs, shipper replies, pricing replie
 - The poller (`backend/app/poller.py`) runs every `EMAIL_POLL_SECONDS` in a backend thread and passes new mail to `inbox.py`. Messages are read with `BODY.PEEK`, so they stay unread in the mailbox.
 - Outbound email always needs the app mailbox. Without its credentials, a run pauses with an error at its first send, and the UI warns before a reviewer approves a checkpoint that sends email. There is no development outbox (decided in v0.6).
 
-`SmtpSender` and `ImapReader` work with any account of the configured provider. The simulator and the round-trip check use the same classes with the pricing account's credentials, so the send and read paths are tested identically. Both classes sit behind the `EmailSender` and `EmailReader` protocols, so a provider with an HTTP API (section 8.9) can be added as a new class without touching the nodes.
+`SmtpSender` and `ImapReader` work with any account whose servers `mail_server` can resolve. The simulator and the round-trip check use the same classes with the pricing account's credentials, so the send and read paths are tested identically. Both classes sit behind the `EmailSender` and `EmailReader` protocols, so a provider with an HTTP API (section 8.9) can be added as a new class without touching the nodes.
 
 ### 8.4 Inbox triage
 
@@ -556,17 +563,20 @@ The price-question scenario matters most. A marketing sender that quotes a propo
 
 ### 8.9 Mail provider
 
-The app uses standard SMTP and IMAP, so the provider is configuration, not code.
+The app uses standard SMTP and IMAP and has no provider setting. Each account's servers are picked from its email address, so the provider follows from the addresses in `.env`.
 
-- **Default:** Yahoo Mail (decided in v0.7).
+- **This build:** Yahoo Mail (decided in v0.7).
   - SMTP `smtp.mail.yahoo.com:465` (SSL); IMAP `imap.mail.yahoo.com:993` (SSL).
   - Login with an app password from the Yahoo account security page.
   - The spam folder is called `Bulk` over IMAP.
-- **Presets** in `ai_workflows/integrations/email/config.py`: `yahoo`, `gmail`, `aol`, `icloud`, `zoho`, `fastmail`. `EMAIL_PROVIDER` picks one.
-- **Overrides:** `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_SECURITY` (`ssl` or `starttls`), `EMAIL_IMAP_HOST`, `EMAIL_IMAP_PORT`, and `EMAIL_SPAM_FOLDER` replace any preset value. With `EMAIL_PROVIDER=custom`, they describe a provider that has no preset.
+- **Presets** in `ai_workflows/integrations/email/config.py`: Yahoo, Gmail, AOL, iCloud, Zoho, and Fastmail.
+  - The address's domain picks the preset, first by exact domain (`icloud.com`, `me.com`, `zoho.com`, `fastmail.com`), then by the domain's first label (`yahoo`, `ymail`, `rocketmail`, `gmail`, `googlemail`, `aol`).
+  - Matching by the first label also covers regional domains such as `yahoo.co.uk`.
+  - The app and pricing accounts are resolved separately, so they may use different providers.
+- **Overrides:** `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_SECURITY` (`ssl` or `starttls`), `EMAIL_IMAP_HOST`, `EMAIL_IMAP_PORT`, and `EMAIL_SPAM_FOLDER` replace any preset value for both accounts. For an address whose domain has no preset, such as a company domain, `EMAIL_SMTP_HOST` and `EMAIL_IMAP_HOST` are required.
 - **Spam folder:** found from the server's `\Junk` folder flag (RFC 6154), then by common names (`Bulk`, `Spam`, `Junk`), unless set explicitly. Mail found there is marked `spam` on the review form.
-- **Switching provider** means changing `EMAIL_PROVIDER` and the four account values in `.env`, restarting the backend, and running the round-trip check. Nothing else changes.
-- **Validation:** a bad provider setting is reported at startup as "email poller disabled" with the reason. It never fails silently.
+- **Switching provider** means changing the four account values in `.env`, restarting the backend, and running the round-trip check. Nothing else changes.
+- **Validation:** an address without a preset or overrides, or an invalid override, is reported at startup as "email poller disabled" with the reason. It never fails silently.
 - **Not covered:** providers that allow only OAuth logins (Outlook.com, Microsoft 365) and webhook-based services (Mailgun, SendGrid, Postmark, Amazon SES). Each would be a new `EmailSender` and `EmailReader` implementation, or a webhook route that feeds `inbox.py`. Both protocols already exist.
 
 **Constraints of free accounts**
@@ -774,7 +784,7 @@ The panel is the main way reviewers see what the system is doing.
 - **Source and reasoning:** each row shows the source it used (a specific email, a span of its text, a file and column, a table row, or a human decision), the reasoning, the evidence, and the confidence against the threshold. LLM rows also show the model and parameters used.
 - **Waiting indicators:** a clear marker wherever the graph is paused at a checkpoint or waiting for a reply.
 - **Per-RFP and per-lane filters:** show the steps for one RFP, or one lane within it.
-- **Developer link:** each step links to its Langfuse trace, for developers only.
+- **Developer link:** each step links to its Langfuse trace, for developers only. Without Langfuse it shows the trace ID and the local log file to search.
 
 Steps come from the `agent_step` table and are pushed over WebSocket.
 
@@ -835,7 +845,7 @@ In the email paths, `{message_id}` is the stored email's numeric ID. The simulat
 | Lane has no feasible route | Marked infeasible; sent to the override checkpoint |
 | Email send fails | Node retries with backoff; after repeated failure, the run pauses and the reviewer is alerted |
 | App mailbox not configured when an email must be sent | The run pauses with an error at that step; the reviewer sets up the mailbox and uses Retry |
-| Invalid email provider settings | The poller starts disabled with the reason shown in the UI status bar; sending fails with the same reason |
+| App address on a domain with no preset and no server settings, or invalid server settings | The poller starts disabled with the reason shown in the UI status bar; sending fails with the same reason |
 | The mail server rejects a login or hits a limit | Poller stops, the audit trail records the error, and the reviewer is alerted |
 | Anthropic API error or rate limit | Node retries with backoff; after repeated failure, the run pauses and the reviewer is alerted |
 | Database write fails during acceptance | Transaction rolled back; proposal kept as "accepted, not stored" and the reviewer alerted |
@@ -858,7 +868,7 @@ In the email paths, `{message_id}` is the stored email's numeric ID. The simulat
 - **Shipper discovery:** tests for an exact address match, a new address on a known domain (suggestion only), an unknown sender pausing the run, a blocked sender being ignored, and a failed SPF result appearing as a warning.
 - **Graph:** tests that run the graph through each checkpoint and resume it, and that check no email is sent without a recorded approval.
 - **End to end:** one lane, then the full 100-lane sample, with the simulator playing the pricing team, the shipper, and other senders, and including a renamed-column spreadsheet.
-- **Observability:** a test that confirms each run produces a Langfuse trace with the expected spans.
+- **Observability:** a test that confirms each run produces a trace with the expected spans; with no Langfuse keys, that the local log is written as JSON lines, rotates by size, survives an unwritable folder, and takes over when Langfuse fails.
 - **Simulator:** every scenario parses and renders, and simulator-driven tests run an RFP from the inject transport to acceptance against the API.
 - **Frontend:** unit tests (Vitest) for the formatting and live-merge helpers; type check and production build in CI.
 
@@ -898,7 +908,7 @@ Anything not reached by the deadline is documented as future work in this doc ra
 | Several RFPs interleave and their state gets mixed | One LangGraph thread per RFP, keyed by RFP reference; concurrency test in section 16 |
 | Shippers don't reply for a long time, and the app shows no progress | Waiting time shown in the UI; a human decides whether to chase |
 | Anthropic rate limits or cost slow down a demo | Deterministic steps run first; LLM calls are limited to the cases listed in D1; model is set in `.env` so a cheaper model can be swapped in |
-| The mail provider blocks, limits, or spam-filters the demo | Test the round trip first (`scripts/simulator/roundtrip.py`, which checks the spam folder too); switch provider in `.env` if needed; the simulator's inject transport writes inbound emails directly into the app without a mailbox |
+| The mail provider blocks, limits, or spam-filters the demo | Test the round trip first (`scripts/simulator/roundtrip.py`, which checks the spam folder too); switch to accounts on another provider in `.env` if needed; the simulator's inject transport writes inbound emails directly into the app without a mailbox |
 | Many integrated tools (React, FastAPI, LlamaIndex, LangGraph, Langfuse, Anthropic) plus email and PostgreSQL take longer than the deadline | Build plan order above; start with the email round trip and the routing engine, which have no dependencies on the rest |
 | Langfuse or PostgreSQL does not run locally | Confirm Docker Compose starts both before writing any agent code |
 | Spam or spoofed RFPs reach the review queue | Authentication and spam signals on the review form; no reply is sent until a human approves the sender |
@@ -929,19 +939,19 @@ All assumptions are listed here. Items marked **(open)** need an answer from the
 | A16 | Imported files | CSV and Excel files may use any column names. Known aliases are matched first, the LLM maps the rest, and a human confirms anything uncertain. The same process applies to RFPs, transit tables, pricing replies, and email attachments. | Decided for this build |
 | A17 | Import sheets | Excel files with more than one sheet ask the user to pick the sheet. | Decided for this build |
 | A18 | Pricing team address | One address. | Confirmed by the client |
-| A19 | Email accounts | Two free Yahoo Mail accounts: the app's inbox and one pricing team address, each with an app password over SMTP and IMAP. The provider is a `.env` setting (section 8.9). Shippers have no configured account; they are discovered from the inbox. | Decided for this build; verify the setup before Monday |
+| A19 | Email accounts | Two free Yahoo Mail accounts: the app's inbox and one pricing team address, each with an app password over SMTP and IMAP. Servers are picked from each address (section 8.9). Shippers have no configured account; they are discovered from the inbox. | Decided for this build; verify the setup before Monday |
 | A20 | Simulated parties | The pricing team (over its real mailbox or inject), shippers, and marketing or unknown senders (inject only) are played by a simulator script with presaved emails. A tester can also act as a shipper by emailing the app inbox from any mailbox. | Decided for this build |
 | A21 | Shipper identity | A shipper is identified by its sender address, and a human approves each new one. Domain matches are suggestions only. | Decided for this build |
 | A22 | Inbox scope | The inbox is general purpose and may receive mail unrelated to RFPs. Mail that isn't an RFP, pricing reply, or shipper reply is labeled `other` and shown to a human. | Decided for this build |
 | A23 | Reference codes | Every RFP, lane, and proposal has a unique reference code included in every email we send. Format: `RFP-` plus four random characters; lanes add `-L` and a number; proposals use `PRP-`. Replies must carry the code to be matched automatically. | Confirmed by the client |
-| A24 | Langfuse hosting | Langfuse Cloud, free tier. Tracing is off when keys are missing. | Decided for this build (v0.6; replaces self-hosting) |
+| A24 | Langfuse hosting | Langfuse Cloud, free tier, and optional. Without keys (or if Langfuse fails), traces go to a rolling local JSON log in `logs/`. | Decided for this build (v0.6 Cloud; v0.7 optional with local log) |
 | A25 | Route data | Routing uses only the transit table we're given. No live schedules or cost data. | Decided for this build |
 | A26 | LLM model | `claude-sonnet-5-5` by default, effort `medium`; changeable in `.env`. | Decided for this build |
 | A27 | Transit table source | Uploaded in the UI only; no seeding. RFPs wait at `transit_table_required` until one is loaded. | Decided for this build |
 | A28 | Kickoff time | Two days after acceptance at 10:00 UTC by default. A time proposed in the shipper's acceptance email overrides it, and the reviewer can change it at kickoff approval or reschedule later in the UI. The invite is sent only after approval. | Decided for this build |
 | A29 | Pricing follow-up | Sent only when a reviewer clicks "Send follow-up"; it lists only the missing lanes. After two follow-ups, the pricing review checkpoint opens. | Decided for this build |
 | A30 | Outbound email without a mailbox | Not supported: there is no development outbox. Inject mode covers inbound mail only. | Decided for this build |
-| A32 | Mail provider | Yahoo Mail by default; switchable through `EMAIL_PROVIDER` with presets or custom servers, no code changes. OAuth-only providers are future work. | Decided for this build (v0.7) |
+| A32 | Mail provider | Yahoo Mail. There is no provider setting: servers are picked from each account's address domain, with `.env` overrides for other domains; no code changes.  OAuth-only providers are future work. | Decided for this build (v0.7) |
 | A31 | Lane references | Created at ingest, so every lane has its reference from the start; registered as pricing references after Checkpoint 1. | Decided for this build |
 
 ## 20. Change log
@@ -951,11 +961,13 @@ All assumptions are listed here. Items marked **(open)** need an answer from the
 - **Provider:** the default mail provider is Yahoo Mail, replacing Gmail (A19, A32).
 - **Code:** the email adapter is provider-neutral.
   - `SmtpSender` and `ImapReader` replace the Gmail classes.
-  - Every provider detail lives in `integrations/email/config.py`, as presets plus `.env` overrides.
+  - Every provider detail lives in `integrations/email/config.py`: presets, the domain table, and `.env` overrides.
+  - There is no `EMAIL_PROVIDER` setting. Each account's servers come from its address domain (`provider_for`, `mail_server(address)`).
   - The spam folder is found from server flags.
-- **Switching provider:** a `.env` change (section 8.9).
-- **Status:** `/config` reports the provider in use, and the UI status bar shows it.
+- **Switching provider:** put new addresses and app passwords in `.env` (section 8.9).
+- **Status:** `/config` reports the app account's provider, and the UI status bar shows it.
 - **Simulator:** `--via gmail` is renamed `--via email`.
+- **Tracing (A24, §7.3):** Langfuse is optional. Without keys, or when Langfuse fails, traces go to a rolling local JSON log (`logs/traces.log`, 10 MB × 5 files by default). The UI status bar shows which is in use.
 
 **v0.6 (2026-12-05): decisions made while building.** Each is reflected in the sections above.
 

@@ -41,7 +41,7 @@ See [Design.md](Design.md) for the full design (v0.6; section 20 lists the chang
 │     pricing → quote CP2 → shipper reply → kickoff      │  │  LangGraph checkpoints    │
 │   tools: routing engine, imports + column mapping,     │  └───────────────────────────┘
 │          triage, references, shipper matching          │──► Anthropic (Claude, via LlamaIndex)
-│   integrations/email: SMTP sender, IMAP reader,        │──► Langfuse Cloud (traces)
+│   integrations/email: SMTP sender, IMAP reader,        │──► Langfuse Cloud, or logs/traces.log
 │          provider presets (config.py)                  │◄─► Mail provider (Yahoo by default):
 └────────────────────────────────────────────────────────┘      app inbox + pricing team
 models/            every Pydantic / SQLModel model, shared by all of the above
@@ -52,7 +52,7 @@ scripts/simulator/ plays the pricing team (real mailbox or inject), shippers and
 - **Email out:** everything the app sends goes through one outbox. The outbox adds the reference code to the subject, an `X-RFP-Ref` header, and the footer.
 - **Humans:** wherever the graph needs a decision, it pauses at a checkpoint. The UI shows a form for it, and the backend resumes the graph once the decision is recorded.
 - **Shippers** are never configured. They are discovered from mail arriving in the app inbox, and a person approves each new sender.
-- **Email provider:** chosen in `.env` (`EMAIL_PROVIDER`, Yahoo by default). Only `ai_workflows/integrations/email/config.py` knows about providers (section 10).
+- **Email provider:** worked out from each account's address. A `@yahoo.com` address uses Yahoo's servers, a `@gmail.com` address Gmail's, and so on. Only `ai_workflows/integrations/email/config.py` knows about providers (section 10).
 
 ## Repository layout
 
@@ -80,7 +80,7 @@ scripts/simulator/ plays the pricing team (real mailbox or inject), shippers and
 You also need:
 - Two Yahoo Mail accounts (step 4).
 - An Anthropic API key (step 5).
-- Optionally, a Langfuse Cloud project (step 5).
+- Optionally, a Langfuse Cloud project (step 5). Without one, traces are written to a rolling local log file.
 
 ## 2. Install
 
@@ -104,13 +104,13 @@ cp .env.example .env                      # then fill it in (next step)
 | `LLM_MODEL` | `claude-sonnet-5-5` by default |
 | `LLM_EFFORT` | `medium` by default (`low` … `max`) |
 | `TRIAGE_MIN_CONFIDENCE` | `0.85` by default. Below it, the LLM's answer goes to a person. |
-| `EMAIL_PROVIDER` | `yahoo` (default). Other presets: `gmail`, `aol`, `icloud`, `zoho`, `fastmail`; or `custom` (section 10). |
 | `APP_EMAIL`, `APP_EMAIL_PASSWORD` | The client's inbox: the app sends from and reads this account. The password is a Yahoo **app password**. |
 | `PRICING_EMAIL`, `PRICING_EMAIL_PASSWORD` | The pricing team. The app sends pricing requests to this address. Only the simulator uses the password, to reply as the pricing team. |
 | `DATABASE_URL` | `postgresql+psycopg://rfp:rfp@localhost:5432/rfp` (the Docker database) |
-| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | From Langfuse Cloud. Leave empty to turn tracing off. |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Optional, from Langfuse Cloud. Leave empty to trace to the local log file instead. |
 | `LANGFUSE_HOST` | `https://cloud.langfuse.com` (EU) or `https://us.cloud.langfuse.com` (US) |
 | `LANGFUSE_PROJECT_ID` | Optional: lets the orchestration panel link each step to its trace |
+| `TRACE_LOG_DIR`, `TRACE_LOG_MAX_MB`, `TRACE_LOG_BACKUPS` | Optional: where the local trace log goes when Langfuse is off (default `logs/`), the size at which it rotates (default 10 MB), and how many rotated files to keep (default 5) |
 | `DEV_EMAIL_INJECTION` | `true` in development: lets the simulator inject inbound emails without a mailbox |
 | `EMAIL_POLL_SECONDS` | How often the app inbox is read (default `30`) |
 
@@ -131,7 +131,6 @@ The app uses two Yahoo Mail accounts: **app** (the client's inbox) and **pricing
 6. **Put the addresses and passwords in `.env`:**
 
    ```dotenv
-   EMAIL_PROVIDER=yahoo
    APP_EMAIL=acme-rfp-app@yahoo.com
    APP_EMAIL_PASSWORD=abcdefghijklmnop
    PRICING_EMAIL=acme-rfp-pricing@yahoo.com
@@ -144,7 +143,7 @@ The app uses two Yahoo Mail accounts: **app** (the client's inbox) and **pricing
    uv run python -m scripts.simulator.roundtrip
    ```
 
-   - It prints the provider it used, then `PASSED` when the reply is threaded and carries the reference code.
+   - It prints the mail servers picked for each address, then `PASSED` when the reply is threaded and carries the reference code.
    - It warns if a message landed in the spam folder. Yahoo shows this folder as **Spam**; over IMAP it is called `Bulk`. If that happens, open the account in Yahoo Mail, mark the message **Not spam**, and run the check again. New accounts often start out in spam.
 
 The Yahoo servers are already set in `ai_workflows/integrations/email/config.py`:
@@ -159,12 +158,25 @@ The Yahoo servers are already set in `ai_workflows/integrations/email/config.py`
 
 Without a key the app still runs, but every AI step goes to a person instead of being guessed.
 
-**Langfuse Cloud** (optional tracing):
+**Langfuse Cloud** (optional tracing). If you skip this, the app runs normally and writes every trace to a rolling local log instead (see below).
 1. Sign up at <https://cloud.langfuse.com> and create a project.
 2. In **Project settings → API keys**, create a key pair.
 3. Copy the keys into `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`.
 4. Set `LANGFUSE_HOST` to your region.
 5. Optional: copy the project ID from the project URL (`…/project/<id>/…`) into `LANGFUSE_PROJECT_ID`, so the UI can link to traces.
+
+**Local trace log (when the Langfuse keys are empty).**
+- Every trace, span, and LLM call is written as one JSON line to `logs/traces.log`.
+- The file rotates at `TRACE_LOG_MAX_MB` (10 MB by default), keeping `traces.log.1` … `traces.log.5`.
+- Each line has `ts`, `kind` (`trace`, `span`, `generation`, `trace_end`), `trace_id`, `session_id` (the RFP reference), `name`, and the step's input, output, and metadata.
+- The trace ID is the same one shown on each step in the orchestration panel. To find one run:
+
+  ```bash
+  grep '"session_id": "RFP-7K2M"' logs/traces.log | jq .
+  ```
+
+- If Langfuse keys are set but Langfuse can't be reached, that run is written to the same file instead.
+- The `logs/` folder is gitignored, and in Docker it is mounted from the repo.
 
 ## 6. Run the app
 
@@ -189,6 +201,7 @@ Open <http://localhost:5173>.
   - whether Claude is configured
   - the email poller's state (hover to see the provider)
   - the number of flights loaded
+  - where traces go (`Tracing: Langfuse` or `Tracing: local log`; hover for the file)
   - the confidence threshold
 
 ### Option B: everything in Docker
@@ -304,17 +317,25 @@ cd frontend && npm run build                    # type check + production build
 
 ## 10. Switching email provider
 
-Provider details live in one file, `ai_workflows/integrations/email/config.py`. The rest of the app uses plain SMTP and IMAP, so switching provider is a `.env` change:
+There is no provider setting: the app picks each account's mail servers from its email address. Provider details live in one file, `ai_workflows/integrations/email/config.py`, and the rest of the app uses plain SMTP and IMAP.
 
-1. Set `EMAIL_PROVIDER` to a preset: `yahoo`, `gmail`, `aol`, `icloud`, `zoho`, or `fastmail`.
-2. Put the new accounts' addresses and app passwords in `APP_EMAIL`, `APP_EMAIL_PASSWORD`, `PRICING_EMAIL`, and `PRICING_EMAIL_PASSWORD`.
-3. Restart the backend.
-4. Run `uv run python -m scripts.simulator.roundtrip`.
+| Address domain | Servers used |
+|---|---|
+| `yahoo.*`, `ymail.com`, `rocketmail.com` | Yahoo Mail |
+| `gmail.com`, `googlemail.com` | Gmail |
+| `aol.*` | AOL Mail |
+| `icloud.com`, `me.com`, `mac.com` | iCloud Mail |
+| `zoho.com`, `zohomail.com` | Zoho Mail |
+| `fastmail.com`, `fastmail.fm` | Fastmail |
 
-For a provider without a preset, set `EMAIL_PROVIDER=custom` and give the servers:
+To switch provider:
+1. Put the new accounts' addresses and app passwords in `APP_EMAIL`, `APP_EMAIL_PASSWORD`, `PRICING_EMAIL`, and `PRICING_EMAIL_PASSWORD`. The two accounts may even be on different providers.
+2. Restart the backend.
+3. Run `uv run python -m scripts.simulator.roundtrip`.
+
+For any other domain, such as a company domain, add the servers to `.env`:
 
 ```dotenv
-EMAIL_PROVIDER=custom
 EMAIL_SMTP_HOST=smtp.example.com
 EMAIL_SMTP_PORT=465
 EMAIL_SMTP_SECURITY=ssl        # ssl (usually port 465) or starttls (usually port 587)
@@ -323,8 +344,8 @@ EMAIL_IMAP_PORT=993
 # EMAIL_SPAM_FOLDER=Junk       # optional; normally found from the server's \Junk folder flag
 ```
 
-- These overrides also work on top of a preset, for example `EMAIL_SMTP_PORT=587` with `EMAIL_SMTP_SECURITY=starttls` for Yahoo.
-- To add a permanent preset, add one line to `PRESETS` in `config.py`.
+- When set, these values apply to both accounts and win over the preset. For example, `EMAIL_SMTP_PORT=587` with `EMAIL_SMTP_SECURITY=starttls` changes how Yahoo mail is sent.
+- To support a new domain permanently, add it to `PRESETS` and `DOMAINS` (or `FIRST_LABELS`) in `config.py`.
 - Providers that allow only OAuth logins, such as Outlook.com and Microsoft 365, would need a token flow that isn't built yet (Design.md §8.9).
 
 ## 11. Troubleshooting
@@ -332,11 +353,12 @@ EMAIL_IMAP_PORT=993
 | Symptom | Fix |
 |---|---|
 | `Yahoo Mail rejected the login` | Use an **app password**, not your normal password. Generate a new one if it was revoked. |
-| Status bar shows `Email poller: disabled` | `APP_EMAIL` or `APP_EMAIL_PASSWORD` is empty, or the provider settings are invalid (hover for the reason). Fix `.env`, then restart the backend. |
+| Status bar shows `Email poller: disabled` | `APP_EMAIL` or `APP_EMAIL_PASSWORD` is empty, or its domain has no preset and no `EMAIL_SMTP_HOST`/`EMAIL_IMAP_HOST` (hover for the reason). Fix `.env`, then restart the backend. |
 | Status bar shows `Email poller: stopped` | The mail server refused the connection. The red step in the orchestration panel has the message. Fix the cause, then restart the backend. |
 | A run stopped at a step that sends email | The app mailbox isn't configured, or sending failed. Fix it, then click **Retry** on the RFP page. |
 | Emails land in spam | Common for new accounts. Mark them **Not spam** in Yahoo Mail; the round-trip check reports it. |
 | Every AI step goes to a person | `ANTHROPIC_API_KEY` is missing or invalid; the status bar says `No ANTHROPIC_API_KEY`. |
 | Database errors such as `relation … does not exist` after pulling | `uv run python -m backend.app.manage reset-db` |
+| Status bar shows `Tracing: local log` | The Langfuse keys are empty or Langfuse couldn't start; the reason is in the backend log. Traces are in `logs/traces.log`, and nothing else is affected. |
 | ESLint crashes in the commit hook | Node is older than 22: run `nvm install 22`. |
 | Simulator says `Can't reach the backend` | Start the backend first (section 6). |

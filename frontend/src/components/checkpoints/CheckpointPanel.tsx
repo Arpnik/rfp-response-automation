@@ -39,9 +39,8 @@ export function CheckpointPanel({ cp, importJobId }: { cp: Checkpoint; importJob
     >
       {noEmail && (
         <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-          Email isn't configured (EMAIL_PROVIDER, APP_EMAIL and APP_EMAIL_PASSWORD in .env), so approving will
-          pause the run on an error at the email step. Set up the app mailbox, restart the backend, then use
-          Retry.
+          Email isn't configured (APP_EMAIL and APP_EMAIL_PASSWORD in .env), so approving will pause the run
+          on an error at the email step. Set up the app mailbox, restart the backend, then use Retry.
         </div>
       )}
       <Form cp={cp} importJobId={importJobId} />

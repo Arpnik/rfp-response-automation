@@ -41,10 +41,12 @@ export interface AppConfig {
   app_email: string | null;
   pricing_email: string | null;
   email_configured: boolean;
-  email_provider: string;
+  email_provider: string | null;
   llm_configured: boolean;
   langfuse_host: string | null;
   langfuse_trace_url: string | null;
+  tracing: 'langfuse' | 'local';
+  trace_log: string | null;
   dev_email_injection: boolean;
   flights_loaded: number;
   poll_seconds: number;

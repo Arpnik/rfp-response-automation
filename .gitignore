@@ -232,3 +232,6 @@ frontend/dist/
 .idea/
 # The Python template above ignores lib/; the frontend keeps code there
 !frontend/src/lib/
+
+# Local trace log (used when Langfuse keys are not set)
+logs/

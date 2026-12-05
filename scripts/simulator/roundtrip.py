@@ -1,4 +1,4 @@
-"""Email round-trip check (build plan step 1), for whichever provider EMAIL_PROVIDER selects.
+"""Email round-trip check (build plan step 1). Servers come from each account's address (Yahoo, Gmail, ...).
 
     uv run python -m scripts.simulator.roundtrip
 
@@ -44,17 +44,18 @@ def main() -> int:
         return 2
 
     try:
-        srv = cfg.mail_server()
+        app_srv, pricing_srv = cfg.mail_server(s.app_email), cfg.mail_server(s.pricing_email)
     except cfg.EmailConfigError as e:
         print(e)
         return 2
-    print(f"Provider: {srv.name} (SMTP {srv.smtp_host}:{srv.smtp_port} {srv.smtp_security}, IMAP {srv.imap_host})")
+    for who, srv in (("App", app_srv), ("Pricing", pricing_srv)):
+        print(f"{who}: {srv.name} (SMTP {srv.smtp_host}:{srv.smtp_port} {srv.smtp_security}, IMAP {srv.imap_host})")
 
     ref = f"RFP-TEST-{secrets.token_hex(2).upper()}-L01"
-    app_send = SmtpSender(s.app_email, s.app_email_password, "RFP Response Team", srv)
-    pricing_send = SmtpSender(s.pricing_email, s.pricing_email_password, "Pricing Team", srv)
-    pricing_read = ImapReader(s.pricing_email, s.pricing_email_password, include_spam=True, server=srv)
-    app_read = ImapReader(s.app_email, s.app_email_password, include_spam=True, server=srv)
+    app_send = SmtpSender(s.app_email, s.app_email_password, "RFP Response Team", app_srv)
+    pricing_send = SmtpSender(s.pricing_email, s.pricing_email_password, "Pricing Team", pricing_srv)
+    pricing_read = ImapReader(s.pricing_email, s.pricing_email_password, include_spam=True, server=pricing_srv)
+    app_read = ImapReader(s.app_email, s.app_email_password, include_spam=True, server=app_srv)
 
     print(f"1. App -> Pricing, reference {ref}")
     out_id, _ = app_send.send(

@@ -1,8 +1,9 @@
 """Every mail-provider setting in one place (design §8.9).
 
-The app talks plain SMTP and IMAP, so switching provider is a .env change: set EMAIL_PROVIDER to one of
-the presets below (and the new account's address and app password). A provider without a preset works
-with EMAIL_PROVIDER=custom and the EMAIL_SMTP_* / EMAIL_IMAP_* overrides, which also win over a preset.
+The app talks plain SMTP and IMAP, and picks each account's servers from its email address: a Yahoo
+address uses Yahoo's servers, a Gmail address Gmail's, and so on. Switching provider is therefore just a
+new address and app password in .env. An address on a domain without a preset (for example a company
+domain) needs the EMAIL_SMTP_* / EMAIL_IMAP_* settings, which also win over a preset when set.
 """
 
 from dataclasses import dataclass, replace
@@ -47,20 +48,47 @@ PRESETS: dict[str, MailServer] = {
     "fastmail": MailServer("Fastmail", "smtp.fastmail.com", 465, "ssl", "imap.fastmail.com", 993),
 }
 
+# Exact domains, then the first label of the domain (covers regional domains such as yahoo.co.uk).
+DOMAINS: dict[str, str] = {
+    "icloud.com": "icloud",
+    "me.com": "icloud",
+    "mac.com": "icloud",
+    "zoho.com": "zoho",
+    "zohomail.com": "zoho",
+    "fastmail.com": "fastmail",
+    "fastmail.fm": "fastmail",
+}
+FIRST_LABELS: dict[str, str] = {
+    "yahoo": "yahoo",
+    "ymail": "yahoo",
+    "rocketmail": "yahoo",
+    "gmail": "gmail",
+    "googlemail": "gmail",
+    "aol": "aol",
+}
 
-def mail_server(settings: EnvSettings | None = None) -> MailServer:
-    """The server settings in force: the EMAIL_PROVIDER preset, with any EMAIL_SMTP_* / EMAIL_IMAP_* overrides."""
+
+def provider_for(address: str) -> str | None:
+    """The preset key for an email address's domain, or None for a domain without a preset."""
+    domain = address.rpartition("@")[2].strip().lower()
+    if not domain:
+        return None
+    return DOMAINS.get(domain) or FIRST_LABELS.get(domain.split(".")[0])
+
+
+def mail_server(address: str, settings: EnvSettings | None = None) -> MailServer:
+    """The servers for this account: the preset for its domain, with any EMAIL_SMTP_* / EMAIL_IMAP_* overrides."""
     s = settings or get_settings()
-    key = s.email_provider.strip().lower()
-    base = PRESETS.get(key)
+    key = provider_for(address)
+    base = PRESETS.get(key) if key else None
     if base is None:
         if not (s.email_smtp_host and s.email_imap_host):
-            known = ", ".join(PRESETS)
+            domain = address.rpartition("@")[2] or "(no address)"
             raise EmailConfigError(
-                f"EMAIL_PROVIDER={s.email_provider!r} has no preset ({known}); "
-                "set EMAIL_SMTP_HOST and EMAIL_IMAP_HOST (and ports) for a custom provider."
+                f"No mail server preset for {domain} (presets: Yahoo, Gmail, AOL, iCloud, Zoho, Fastmail); "
+                "set EMAIL_SMTP_HOST and EMAIL_IMAP_HOST (and ports) in .env."
             )
-        base = MailServer(s.email_provider or "custom", "", 587, "starttls", "", 993)
+        base = MailServer(address.rpartition("@")[2] or "custom", "", 587, "starttls", "", 993)
     security = s.email_smtp_security.strip().lower()
     if security and security not in ("ssl", "starttls"):
         raise EmailConfigError(f"EMAIL_SMTP_SECURITY must be 'ssl' or 'starttls', not {s.email_smtp_security!r}.")

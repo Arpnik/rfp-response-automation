@@ -56,7 +56,7 @@ class SmtpSender:
         self.address = address
         self._password = app_password.replace(" ", "")
         self.display_name = display_name
-        self.server = server or mail_server()
+        self.server = server or mail_server(address)
 
     def _connect(self) -> smtplib.SMTP:
         srv = self.server

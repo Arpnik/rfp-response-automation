@@ -35,7 +35,7 @@ class Poller:
             self.state = "disabled (APP_EMAIL / APP_EMAIL_PASSWORD not set)"
             return
         try:
-            mail_server()
+            mail_server(s.app_email)
         except EmailConfigError as e:
             self.state, self.last_error = "disabled (email provider settings)", str(e)
             return

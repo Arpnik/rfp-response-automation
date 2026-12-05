@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai_workflows.observability import events
+from ai_workflows.observability.langfuse_client import get_langfuse
 from ai_workflows.persistence.db import init_db
 from backend.app.poller import poller
 from backend.app.realtime.hub import hub
@@ -23,6 +24,7 @@ async def lifespan(app: FastAPI):
     hub.bind(asyncio.get_running_loop())
     events.subscribe(hub.publish)
     runtime.runner()  # build the graph and the PostgreSQL checkpointer once
+    get_langfuse()  # Langfuse if keys are set; otherwise logs where the local trace file is
     poller.start()
     yield
     poller.stop()

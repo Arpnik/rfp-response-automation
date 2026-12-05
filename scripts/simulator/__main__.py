@@ -7,7 +7,7 @@
     uv run python -m scripts.simulator run other/marketing --via inject       # no mailbox needed
     uv run python -m scripts.simulator run pricing/missing_lane --dry-run     # print, don't send
 
-Pricing replies are sent from the pricing mailbox (EMAIL_PROVIDER, Yahoo by default) when
+Pricing replies are sent from the pricing mailbox (servers picked from its address) when
 PRICING_EMAIL_PASSWORD is set (--via auto or --via email), otherwise they are
 injected through the backend's POST /dev/inject-email. Shipper and other senders are always injected:
 the app discovers shippers from its inbox, so there are no shipper accounts in .env. To test a real

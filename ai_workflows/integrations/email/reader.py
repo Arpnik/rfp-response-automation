@@ -122,7 +122,7 @@ class ImapReader:
         self.address = address
         self._password = app_password.replace(" ", "")
         self.include_spam = include_spam
-        self.server = server or mail_server()
+        self.server = server or mail_server(address)
 
     def _identify(self, imap: imaplib.IMAP4_SSL) -> None:
         # Some providers (Yahoo, AOL) expect the RFC 2971 ID command before mailbox commands.

@@ -3,6 +3,7 @@ from sqlmodel import SQLModel, create_engine
 
 from ai_workflows.integrations.email import outbox
 from ai_workflows.llm import client as llm_client
+from ai_workflows.observability.langfuse_client import reset_tracing
 from ai_workflows.persistence import db
 from models.config.settings import get_settings
 
@@ -16,6 +17,7 @@ def sqlite_db(tmp_path, monkeypatch):
         "APP_EMAIL": APP,
         "PRICING_EMAIL": PRICING,
         "STORAGE_DIR": str(tmp_path / "storage"),
+        "TRACE_LOG_DIR": str(tmp_path / "logs"),
         "LANGFUSE_PUBLIC_KEY": "",
         "LANGFUSE_SECRET_KEY": "",
         "TRIAGE_MIN_CONFIDENCE": "0.85",
@@ -23,6 +25,7 @@ def sqlite_db(tmp_path, monkeypatch):
     }.items():
         monkeypatch.setenv(k, v)
     get_settings.cache_clear()
+    reset_tracing()
     engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     db.set_engine(engine)
@@ -31,3 +34,4 @@ def sqlite_db(tmp_path, monkeypatch):
     llm_client.set_llm_factory(None)
     outbox.set_sender_factory(None)
     get_settings.cache_clear()
+    reset_tracing()

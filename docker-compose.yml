@@ -19,7 +19,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://rfp:rfp@db:5432/rfp
     ports: ["8000:8000"]
-    volumes: [./storage:/app/storage, ./data:/app/data]
+    volumes: [./storage:/app/storage, ./data:/app/data, ./logs:/app/logs]
     depends_on: { db: { condition: service_healthy } }
 
   frontend:

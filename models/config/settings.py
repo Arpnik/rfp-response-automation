@@ -22,9 +22,8 @@ class EnvSettings(BaseSettings):
     llm_effort: str = "medium"  # low | medium | high | xhigh | max
     triage_min_confidence: float = Field(default=0.85, ge=0.0, le=1.0)
 
-    # Email provider (A19, §8.9). A preset name (yahoo, gmail, aol, icloud, zoho, fastmail) or "custom".
-    # The overrides below win over the preset; 0 or "" means "use the preset".
-    email_provider: str = "yahoo"
+    # Mail servers come from each address's domain (A19, §8.9). These overrides are only needed for a
+    # domain without a preset, and win over the preset when set; 0 or "" means "use the preset".
     email_smtp_host: str = ""
     email_smtp_port: int = 0
     email_smtp_security: str = ""  # ssl | starttls
@@ -51,6 +50,12 @@ class EnvSettings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_project_id: str = ""  # optional: lets the UI link each step straight to its trace
+
+    # Local trace log: used instead of Langfuse when its keys are missing (or Langfuse can't start).
+    # JSON lines, rotated by size: traces.log, traces.log.1, ... traces.log.<backups>.
+    trace_log_dir: Path = REPO_ROOT / "logs"
+    trace_log_max_mb: float = Field(default=10, gt=0)
+    trace_log_backups: int = Field(default=5, ge=0)
 
     # Workflow
     pricing_followup_max_attempts: int = 2

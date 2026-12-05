@@ -125,6 +125,16 @@ function StatusBar({
           <Badge tone={c.flights_loaded ? 'green' : 'amber'}>
             {c.flights_loaded ? `${c.flights_loaded} flights` : 'No transit table'}
           </Badge>
+          <Badge
+            tone={c.tracing === 'langfuse' ? 'green' : 'slate'}
+            title={
+              c.tracing === 'langfuse'
+                ? (c.langfuse_host ?? '')
+                : `Langfuse keys not set; traces go to ${c.trace_log}`
+            }
+          >
+            Tracing: {c.tracing === 'langfuse' ? 'Langfuse' : 'local log'}
+          </Badge>
           <Badge>threshold {c.threshold.toFixed(2)}</Badge>
         </>
       )}
