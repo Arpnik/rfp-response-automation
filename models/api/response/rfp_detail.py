@@ -3,6 +3,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from models.api.response.checkpoint import CheckpointResponse
+from models.api.response.inbox_item import AttachmentView
 from models.api.response.proposal import ProposalResponse
 from models.api.response.rfp import RfpResponse
 
@@ -33,4 +34,5 @@ class RfpDetailResponse(BaseModel):
     proposal: ProposalResponse | None
     pricing: dict[str, Any]
     import_job_id: int | None
+    attachments: list[AttachmentView] = []  # files on the shipper's original email
     graph: dict[str, Any]

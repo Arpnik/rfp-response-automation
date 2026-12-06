@@ -19,6 +19,7 @@ import {
 import { formatTime, humanize } from '../lib/format';
 import { usePanel } from '../lib/panel';
 import { useReviewer } from '../lib/reviewer';
+import { Combobox } from '../components/Combobox';
 
 const DATASETS = [
   { value: 'transit_table', label: 'Transit table (flights)' },
@@ -37,8 +38,9 @@ export function ImportsPage() {
       <div>
         <h1 className="text-lg font-semibold">Imports</h1>
         <p className="text-sm text-slate-500">
-          Upload the transit table, or an RFP lane sheet. Columns are matched to the app's fields; anything
-          uncertain waits for your review.
+          Upload a transit table, or an RFP lane sheet. Columns are matched to the app's fields; anything
+          uncertain waits for your review. Each transit table is added to the routing graph alongside the
+          earlier ones (for the same airport pair, the newest file wins); invalidate old ones in Settings.
         </p>
       </div>
       <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -102,13 +104,11 @@ function UploadCard() {
     <Card title="Upload a file">
       <div className="space-y-3">
         <Field label="What is it?">
-          <select className={inputCls} value={dataset} onChange={(e) => setDataset(e.target.value)}>
-            {DATASETS.map((d) => (
-              <option key={d.value} value={d.value}>
-                {d.label}
-              </option>
-            ))}
-          </select>
+          <Combobox
+            value={dataset}
+            onChange={setDataset}
+            options={DATASETS.map((d) => ({ value: d.value, label: d.label }))}
+          />
         </Field>
         <Field label="File" hint="CSV or Excel. For a workbook with several sheets you'll pick one next.">
           <input
@@ -162,7 +162,7 @@ function ImportDetail({ id }: { id: number }) {
         <div className="text-sm text-slate-600">
           {humanize(j.dataset)} · source {j.source}
           {j.sheet_name && ` · sheet "${j.sheet_name}"`} · {j.valid_row_count} of {j.row_count} rows valid
-          {j.flights_loaded != null && ` · ${j.flights_loaded} flights loaded`}
+          {j.flights_loaded != null && ` · ${j.flights_loaded} flights added to the routing graph`}
         </div>
         {j.status === 'needs_sheet' ? (
           <SheetChooser job={j} />
@@ -257,18 +257,16 @@ function MappingEditor({ job }: { job: ImportJob }) {
                 <td className="py-1.5 pr-3 font-medium">{h}</td>
                 <td className="pr-3">
                   {editable ? (
-                    <select
-                      className={`${inputCls} ${dupes.includes(mapping[h] ?? '') ? 'border-red-400' : ''}`}
+                    <Combobox
+                      invalid={dupes.includes(mapping[h] ?? '')}
                       value={mapping[h] ?? ''}
-                      onChange={(e) => setMapping({ ...mapping, [h]: e.target.value || null })}
-                    >
-                      <option value="">(ignore column)</option>
-                      {job.canonical_fields.map((f) => (
-                        <option key={f} value={f}>
-                          {f}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(v) => setMapping({ ...mapping, [h]: v || null })}
+                      aria-label={`Field for column ${h}`}
+                      options={[
+                        { value: '', label: '(ignore column)' },
+                        ...job.canonical_fields.map((f) => ({ value: f, label: f })),
+                      ]}
+                    />
                   ) : (
                     <span className="font-mono text-xs">{job.mapping[h] ?? '—'}</span>
                   )}

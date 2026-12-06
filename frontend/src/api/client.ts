@@ -1,6 +1,7 @@
 import type {
   AgentStep,
   AppConfig,
+  AttachmentPreview,
   Checkpoint,
   Health,
   ImportJob,
@@ -13,6 +14,7 @@ import type {
   RfpProgress,
   RoutingSettings,
   Shipper,
+  TransitTables,
 } from './types';
 
 export const API = '/api';
@@ -118,4 +120,15 @@ export const api = {
   settings: () => request<RoutingSettings>('/settings/route-priority'),
   saveSettings: (body: { priority: string; max_legs: number; changed_by: string }) =>
     request<RoutingSettings>('/settings/route-priority', json('PUT', body)),
+  transitTables: () => request<TransitTables>('/settings/transit-tables'),
+  setTransitTableValid: (importId: number, valid: boolean, changedBy: string) =>
+    request<TransitTables>(
+      `/settings/transit-tables/${importId}`,
+      json('POST', { valid, changed_by: changedBy }),
+    ),
+
+  attachmentPreview: (id: number, sheet?: string | null) =>
+    request<AttachmentPreview>(
+      `/attachments/${id}/preview${sheet ? `?sheet=${encodeURIComponent(sheet)}` : ''}`,
+    ),
 };

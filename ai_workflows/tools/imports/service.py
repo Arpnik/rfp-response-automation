@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Any
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from ai_workflows.llm.client import structured_call
 from ai_workflows.observability.steps import record_step
@@ -12,6 +12,7 @@ from ai_workflows.persistence.repo import one
 from ai_workflows.tools.imports.mapping import mapping_problems, match_headers
 from ai_workflows.tools.imports.reader import file_hash, list_sheets, read_sheet
 from ai_workflows.tools.imports.validate import validate_rows
+from ai_workflows.tools.routing.transit import add_transit_table
 from models.config.settings import get_settings
 from models.db.tables import Flight, ImportJob
 from models.domain.enums import Actor, ImportDataset, ImportSource, ImportStatus, MappingMethod, StepStatus
@@ -254,13 +255,17 @@ def apply_mapping_decision(
 
 
 def load_transit_table(job_id: int) -> int:
-    """Replace the active flights with this import's rows. Returns the number loaded."""
+    """Add this import's flights to the database and the in-memory routing graph (additive).
+
+    Earlier valid uploads stay valid; for an origin→destination pair in several of them the newest
+    upload wins (see tools/routing/graph.py). Returns the number of flights in this upload.
+    """
     with session_scope() as s:
         job = one(s, ImportJob, job_id)
         if job.status != ImportStatus.MAPPED or job.dataset != ImportDataset.TRANSIT_TABLE:
             raise ValueError("Import is not a mapped transit table.")
-        for f in s.exec(_active_flights_query()).all():
-            f.active = False
+        if s.exec(select(Flight.id).where(Flight.import_job_id == job_id)).first() is not None:
+            return len(job.rows)  # already loaded (e.g. a repeated mapping decision)
         for r in job.rows:
             s.add(
                 Flight(
@@ -273,6 +278,8 @@ def load_transit_table(job_id: int) -> int:
                 )
             )
         n = len(job.rows)
+    graph = add_transit_table(job_id)
+    shadowed = graph.total.get(job_id, 0) - graph.in_use.get(job_id, 0)
     record_step(
         "ingest",
         "load_transit_table",
@@ -280,15 +287,15 @@ def load_transit_table(job_id: int) -> int:
         import_job_id=job_id,
         thread_ref="inbox",
         actor=Actor.SYSTEM,
-        reasoning=f"Loaded {n} flights; earlier flights deactivated so routing uses only this table.",
+        reasoning=(
+            f"Added {n} flights to the routing graph; it now has {graph.flight_count} flights from "
+            f"{len(graph.tables)} valid table(s). Where this file and an older one cover the same "
+            "origin→destination pair, this file's flights are used"
+            + (f" ({shadowed} of this file's flights are hidden by a newer table)." if shadowed else ".")
+        ),
+        output={"flights": n, "flights_in_graph": graph.flight_count, "valid_tables": list(graph.tables)},
     )
     return n
-
-
-def _active_flights_query():
-    from sqlmodel import select
-
-    return select(Flight).where(Flight.active == True)
 
 
 def session_job(s: Session, job_id: int) -> ImportJob:

@@ -5,6 +5,7 @@ import { api } from '../api/client';
 import { Timeline } from '../components/Timeline';
 import { Card, Field, inputCls } from '../components/ui';
 import { usePanel } from '../lib/panel';
+import { Combobox } from '../components/Combobox';
 
 const NODES = [
   'triage_email',
@@ -79,15 +80,20 @@ export function OrchestrationPage() {
       <Card>
         <div className="grid gap-3 sm:grid-cols-4">
           <Field label="RFP">
-            <select className={inputCls} value={thread} onChange={(e) => set('rfp', e.target.value)}>
-              <option value="">All</option>
-              <option value="inbox">Inbox (triage)</option>
-              {rfps.data?.items.map((r) => (
-                <option key={r.rfp_ref} value={r.rfp_ref}>
-                  {r.rfp_ref} — {r.sender_address}
-                </option>
-              ))}
-            </select>
+            <Combobox
+              value={thread}
+              onChange={(v) => set('rfp', v)}
+              placeholder="All"
+              options={[
+                { value: '', label: 'All' },
+                { value: 'inbox', label: 'Inbox (triage)' },
+                ...(rfps.data?.items.map((r) => ({
+                  value: r.rfp_ref,
+                  label: r.rfp_ref,
+                  hint: r.sender_address,
+                })) ?? []),
+              ]}
+            />
           </Field>
           <Field label="Lane reference">
             <input
@@ -100,22 +106,27 @@ export function OrchestrationPage() {
             />
           </Field>
           <Field label="Node">
-            <select className={inputCls} value={node} onChange={(e) => set('node', e.target.value)}>
-              <option value="">All</option>
-              {NODES.map((n) => (
-                <option key={n}>{n}</option>
-              ))}
-            </select>
+            <Combobox
+              value={node}
+              onChange={(v) => set('node', v)}
+              placeholder="All"
+              options={[{ value: '', label: 'All' }, ...NODES.map((n) => ({ value: n, label: n }))]}
+            />
           </Field>
           <Field label="Status">
-            <select className={inputCls} value={status} onChange={(e) => set('status', e.target.value)}>
-              <option value="">All</option>
-              <option value="waiting_for_human">Waiting for a person</option>
-              <option value="waiting_for_reply">Waiting for a reply</option>
-              <option value="running">Running</option>
-              <option value="done">Done</option>
-              <option value="error">Error</option>
-            </select>
+            <Combobox
+              value={status}
+              onChange={(v) => set('status', v)}
+              placeholder="All"
+              options={[
+                { value: '', label: 'All' },
+                { value: 'waiting_for_human', label: 'Waiting for a person' },
+                { value: 'waiting_for_reply', label: 'Waiting for a reply' },
+                { value: 'running', label: 'Running' },
+                { value: 'done', label: 'Done' },
+                { value: 'error', label: 'Error' },
+              ]}
+            />
           </Field>
         </div>
       </Card>

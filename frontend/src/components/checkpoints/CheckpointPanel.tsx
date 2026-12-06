@@ -83,11 +83,15 @@ function Form({ cp, importJobId }: { cp: Checkpoint; importJobId: number | null 
     case 'transit_table_required':
       return (
         <p className="text-sm">
-          No transit table is loaded, so no lane can be routed.{' '}
+          No valid transit table is loaded, so no lane can be routed.{' '}
           <Link className="text-blue-600 hover:underline" to="/imports">
-            Upload the transit table →
+            Upload a transit table →
           </Link>{' '}
-          Every RFP waiting on it continues automatically.
+          or re-validate one in{' '}
+          <Link className="text-blue-600 hover:underline" to="/settings">
+            Settings
+          </Link>
+          . Every RFP waiting on it continues automatically.
         </p>
       );
     default:

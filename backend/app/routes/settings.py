@@ -1,20 +1,28 @@
-"""GET/PUT /settings/route-priority (design §3, §14). Max legs is stored next to it (user decision)."""
+"""GET/PUT /settings/route-priority (design §3, §14). Max legs is stored next to it (user decision).
+
+GET /settings/transit-tables and POST /settings/transit-tables/{import_id}: the uploaded transit-table
+files and invalidating / re-validating one (design §7.5).
+"""
 
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, func, select
 
 from ai_workflows.integrations.email.config import EmailConfigError, mail_server
 from ai_workflows.observability.langfuse_client import trace_log_path, tracing_error, tracing_mode
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.repo import aware, get_setting, routing_settings, set_setting
+from ai_workflows.tools.routing.transit import current_graph, set_transit_table_valid
 from backend.app.persistence.session import get_session
+from backend.app.services.checkpoints import resume_transit_waiters
 from models.api.request.route_priority import RoutePrioritySettingRequest
+from models.api.request.transit_table_action import TransitTableActionRequest
 from models.api.response.route_priority import PriorityOption, RoutePrioritySettingResponse
+from models.api.response.transit_table import TransitTableResponse, TransitTablesResponse
 from models.config.settings import REPO_ROOT, get_settings
 from models.config.user_settings import MAX_LEGS_KEY, ROUTE_PRIORITY_KEY, ROUTE_PRIORITY_LABELS
-from models.db.tables import Flight, UserSetting
+from models.db.tables import AgentStepRow, Flight, ImportJob, UserSetting
 from models.domain.enums import Actor, RoutePriority
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -74,6 +82,69 @@ def put_route_priority(
     return _view(s)
 
 
+TABLE_ACTIONS = ("transit_table_invalidated", "transit_table_validated")
+
+
+def _transit_tables(s: Session) -> TransitTablesResponse:
+    graph = current_graph()
+    counts = s.exec(
+        select(Flight.import_job_id, func.count(col(Flight.id)), func.max(Flight.active)).group_by(
+            col(Flight.import_job_id)
+        )
+    ).all()
+    ids = [jid for jid, _, _ in counts if jid is not None]
+    jobs = {j.id: j for j in s.exec(select(ImportJob).where(col(ImportJob.id).in_(ids))).all()}
+    last: dict[int, AgentStepRow] = {}
+    for step in s.exec(
+        select(AgentStepRow)
+        .where(col(AgentStepRow.import_job_id).in_(ids), col(AgentStepRow.action).in_(TABLE_ACTIONS))
+        .order_by(col(AgentStepRow.id))
+    ).all():
+        last[step.import_job_id or 0] = step
+    tables = []
+    for jid, n, active in counts:
+        job = jobs.get(jid) if jid is not None else None
+        if job is None:
+            continue
+        change = last.get(job.id)
+        tables.append(
+            TransitTableResponse(
+                import_job_id=job.id,
+                file_name=job.file_name,
+                sheet_name=job.sheet_name,
+                uploaded_at=aware(job.created_at),
+                source_ref=job.source_ref,
+                flights=n,
+                valid=bool(active),
+                flights_in_use=graph.in_use.get(job.id, 0),
+                last_changed_by=change.source_ref.removeprefix("human:") if change else None,
+                last_changed_at=aware(change.created_at) if change else None,
+            )
+        )
+    tables.sort(key=lambda t: t.import_job_id, reverse=True)
+    return TransitTablesResponse(tables=tables, flights_in_graph=graph.flight_count, valid_tables=len(graph.tables))
+
+
+@router.get("/transit-tables", response_model=TransitTablesResponse)
+def get_transit_tables(s: Session = Depends(get_session)) -> TransitTablesResponse:
+    return _transit_tables(s)
+
+
+@router.post("/transit-tables/{import_id}", response_model=TransitTablesResponse)
+def set_transit_table(
+    import_id: int, req: TransitTableActionRequest, s: Session = Depends(get_session)
+) -> TransitTablesResponse:
+    """Invalidate or re-validate a whole uploaded file. Routes already chosen are not changed."""
+    try:
+        set_transit_table_valid(import_id, req.valid, req.changed_by)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    if req.valid:
+        resume_transit_waiters(import_id)  # RFPs paused for lack of a transit table can continue
+    s.expire_all()
+    return _transit_tables(s)
+
+
 config_router = APIRouter(tags=["config"])
 
 
@@ -117,6 +188,6 @@ def config(s: Session = Depends(get_session)) -> dict:
         "tracing_error": tracing_error(),
         "trace_log": None if tracing_mode() == "langfuse" else _repo_relative(trace_log_path()),
         "dev_email_injection": st.dev_email_injection,
-        "flights_loaded": len(s.exec(select(Flight.id).where(Flight.active == True)).all()),
+        "flights_loaded": current_graph().flight_count,
         "poll_seconds": st.email_poll_seconds,
     }

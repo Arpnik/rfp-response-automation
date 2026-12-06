@@ -1,11 +1,11 @@
 """Deterministic routing engine (design §7.5). No LLM, no I/O.
 
-Inputs: the transit table (flights), a lane, and the routing settings.
+Inputs: the transit graph (origin -> flights leaving it), a lane, and the routing settings.
 Outputs: every candidate route within the leg limit, and the selected route.
 """
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 
 from models.config.user_settings import RoutingSettings
 from models.domain.enums import RoutePriority, Service
@@ -24,6 +24,9 @@ class RoutingError(ValueError):
     pass
 
 
+Graph = Mapping[str, Sequence[Flight]]
+
+
 def build_graph(flights: Iterable[Flight]) -> dict[str, list[Flight]]:
     graph: dict[str, list[Flight]] = defaultdict(list)
     for f in flights:
@@ -31,7 +34,7 @@ def build_graph(flights: Iterable[Flight]) -> dict[str, list[Flight]]:
     return graph
 
 
-def enumerate_paths(graph: dict[str, list[Flight]], origin: str, destination: str, max_legs: int) -> list[list[Flight]]:
+def enumerate_paths(graph: Graph, origin: str, destination: str, max_legs: int) -> list[list[Flight]]:
     """All simple paths (no repeated airport) from origin to destination with at most max_legs legs."""
     out: list[list[Flight]] = []
 
@@ -81,8 +84,13 @@ def _sort_key(priority: RoutePriority):
 
 
 def plan_lane(flights: Iterable[Flight], lane: LaneRequest, settings: RoutingSettings) -> RoutePlan:
+    """Route one lane over a plain list of flights (builds a throwaway graph; tests and tools)."""
+    return route_lane(build_graph(flights), lane, settings)
+
+
+def route_lane(graph: Graph, lane: LaneRequest, settings: RoutingSettings) -> RoutePlan:
+    """Route one lane over a prebuilt adjacency map (the app passes the in-memory transit graph)."""
     key = _sort_key(settings.priority)
-    graph = build_graph(flights)
     candidates = [
         evaluate_path(p, lane) for p in enumerate_paths(graph, lane.origin, lane.destination, settings.max_legs)
     ]

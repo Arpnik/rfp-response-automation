@@ -5,6 +5,7 @@ from ai_workflows.integrations.email import outbox
 from ai_workflows.llm import client as llm_client
 from ai_workflows.observability.langfuse_client import reset_tracing
 from ai_workflows.persistence import db
+from ai_workflows.tools.routing.transit import transit_graph
 from models.config.settings import get_settings
 
 APP, PRICING = "app@carrier.test", "pricing@carrier.test"
@@ -29,8 +30,10 @@ def sqlite_db(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     db.set_engine(engine)
+    transit_graph.reset()  # the in-memory routing graph belongs to this test's database
     yield engine
     db.set_engine(None)
+    transit_graph.reset()
     llm_client.set_llm_factory(None)
     outbox.set_sender_factory(None)
     get_settings.cache_clear()

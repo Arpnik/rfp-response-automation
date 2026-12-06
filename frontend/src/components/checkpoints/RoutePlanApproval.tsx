@@ -3,9 +3,10 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
 import { humanize, serviceLabel } from '../../lib/format';
-import { Badge, Button, inputCls } from '../ui';
+import { Badge, Button } from '../ui';
 import { Actions, ConfirmButton, Notes, type CheckpointProps } from './common';
 import { useDecide } from './useDecide';
+import { Combobox } from '../Combobox';
 
 interface LaneItem {
   lane_id: number;
@@ -164,21 +165,26 @@ function RoutePicker({
     );
   }
   return (
-    <select
-      className={`${inputCls} py-0.5`}
-      value={value}
-      onChange={(e) => {
-        onChange(Number(e.target.value));
+    <Combobox
+      autoOpen
+      value={String(value)}
+      onChange={(v) => {
+        onChange(Number(v));
         setEditing(false);
       }}
-    >
-      {q.data?.candidate_routes.map((r) => (
-        <option key={r.id} value={r.id}>
-          {r.path} · {r.total_transit_days}d
-          {r.services_unmet.length ? ` · missing ${r.services_unmet.length} service(s)` : ''}
-          {r.within_max_transit ? '' : ' · over time'}
-        </option>
-      )) ?? <option>Loading…</option>}
-    </select>
+      onClose={() => setEditing(false)}
+      placeholder={q.data ? 'Search routes…' : 'Loading…'}
+      options={(q.data?.candidate_routes ?? []).map((r) => ({
+        value: String(r.id),
+        label: `${r.path} · ${r.total_transit_days}d`,
+        hint:
+          [
+            r.services_unmet.length ? `missing ${r.services_unmet.length} service(s)` : '',
+            r.within_max_transit ? '' : 'over time',
+          ]
+            .filter(Boolean)
+            .join(' · ') || undefined,
+      }))}
+    />
   );
 }

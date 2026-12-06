@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { API, api } from '../api/client';
+import { api } from '../api/client';
 import type { InboxItem } from '../api/types';
 import {
   Badge,
@@ -19,6 +19,8 @@ import {
 import { formatTime, humanize, relativeTime } from '../lib/format';
 import { usePanel } from '../lib/panel';
 import { useReviewer } from '../lib/reviewer';
+import { Attachments } from '../components/Attachments';
+import { Combobox } from '../components/Combobox';
 
 const TABS = [
   { key: '', label: 'All' },
@@ -172,19 +174,8 @@ function EmailDetail({ id }: { id: number }) {
           <dd className="truncate font-mono text-xs text-slate-500">{m.message_id}</dd>
         </dl>
         {m.attachments.length > 0 && (
-          <div className="mb-3 flex flex-wrap gap-2">
-            {m.attachments.map((a) => (
-              <span key={a.id} className="flex items-center gap-1 text-sm">
-                <a className="text-blue-600 hover:underline" href={`${API}/attachments/${a.id}`}>
-                  📎 {a.file_name}
-                </a>
-                {a.import_job_id && (
-                  <Link className="text-xs text-slate-500 hover:underline" to={`/imports/${a.import_job_id}`}>
-                    (import #{a.import_job_id})
-                  </Link>
-                )}
-              </span>
-            ))}
+          <div className="mb-3">
+            <Attachments items={m.attachments} />
           </div>
         )}
         <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-md bg-slate-50 p-3 font-sans text-sm text-slate-700">
@@ -266,24 +257,25 @@ function ManualTriage({ email, highlight }: { email: InboxItem; highlight: boole
     <Card title={highlight ? 'Your decision' : 'Relabel (optional)'}>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="What is this email?">
-          <select className={inputCls} value={label} onChange={(e) => setLabel(e.target.value)}>
-            <option value="">Choose…</option>
-            <option value="rfp">New RFP (start a quote)</option>
-            <option value="pricing_reply">Pricing team reply</option>
-            <option value="shipper_reply">Shipper reply to a proposal</option>
-            <option value="other">Other (no action)</option>
-          </select>
+          <Combobox
+            value={label}
+            onChange={setLabel}
+            options={[
+              { value: 'rfp', label: 'New RFP (start a quote)' },
+              { value: 'pricing_reply', label: 'Pricing team reply' },
+              { value: 'shipper_reply', label: 'Shipper reply to a proposal' },
+              { value: 'other', label: 'Other (no action)' },
+            ]}
+          />
         </Field>
         {needsRef && (
           <Field label="Link to" hint="Only references the app created are listed.">
-            <select className={inputCls} value={reference} onChange={(e) => setReference(e.target.value)}>
-              <option value="">Choose a reference…</option>
-              {options.map((o) => (
-                <option key={o.ref} value={o.ref}>
-                  {o.ref} — {o.description}
-                </option>
-              ))}
-            </select>
+            <Combobox
+              value={reference}
+              onChange={setReference}
+              placeholder="Search references…"
+              options={options.map((o) => ({ value: o.ref, label: o.ref, hint: o.description }))}
+            />
           </Field>
         )}
         <div className="sm:col-span-2">

@@ -48,7 +48,11 @@ def find_references(*texts: str | None) -> list[str]:
 
 
 def footer(ref: str) -> str:
-    return f"\n\n--\nReference: {ref}\nPlease keep this reference in the subject line when you reply."
+    return (
+        f"\n\n--\nReference: {ref}\n"
+        "To respond, either reply to this same email, or if you write a new email, "
+        f"keep the reference {ref} in its subject line."
+    )
 
 
 def subject_with_ref(ref: str, subject: str) -> str:

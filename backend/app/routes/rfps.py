@@ -28,6 +28,7 @@ from models.api.request.rfp_action import RfpActionRequest
 from models.api.request.shipper_decision import ShipperDecisionRequest
 from models.api.response.agent_steps import AgentStepListResponse
 from models.api.response.checkpoint import CheckpointResponse
+from models.api.response.inbox_item import AttachmentView
 from models.api.response.lane_detail import LaneDetailResponse
 from models.api.response.proposal import ProposalResponse
 from models.api.response.rfp import RfpResponse
@@ -35,7 +36,7 @@ from models.api.response.rfp_detail import RfpDetailResponse
 from models.api.response.rfp_list import RfpListResponse
 from models.api.response.rfp_progress import RfpProgressResponse
 from models.api.response.shipper_decision import ShipperDecisionResponse
-from models.db.tables import AgentStepRow, Checkpoint, ImportJob, KickoffMeeting, Lane, Rfp
+from models.db.tables import AgentStepRow, Checkpoint, EmailAttachment, ImportJob, KickoffMeeting, Lane, Rfp
 from models.domain.enums import Actor, CheckpointStatus, CheckpointType, ImportDataset, ImportStatus, RfpStatus
 from models.events.agent_step import AgentStep
 
@@ -107,6 +108,16 @@ def get_rfp(rfp_ref: str, s: Session = Depends(get_session)) -> RfpDetailRespons
         proposal=proposal_view(s, prop) if prop else None,
         pricing=pricing_summary(s, rfp.id),
         import_job_id=rfp.import_job_id,
+        attachments=[
+            AttachmentView(id=a.id, file_name=a.file_name, content_type=a.content_type, import_job_id=a.import_job_id)
+            for a in s.exec(
+                select(EmailAttachment)
+                .where(EmailAttachment.email_message_id == rfp.email_message_id)
+                .order_by(col(EmailAttachment.id))
+            ).all()
+        ]
+        if rfp.email_message_id
+        else [],
         graph=runtime.runner().status(rfp.rfp_ref),
     )
 

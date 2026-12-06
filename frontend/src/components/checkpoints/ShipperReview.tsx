@@ -4,6 +4,7 @@ import { api } from '../../api/client';
 import { useReviewer } from '../../lib/reviewer';
 import { Badge, Button, Field, inputCls } from '../ui';
 import { Actions, ConfirmButton, Notes, type CheckpointProps } from './common';
+import { Combobox } from '../Combobox';
 
 interface Payload {
   sender: string;
@@ -83,14 +84,15 @@ export function ShipperReview({ cp }: CheckpointProps) {
           <input className={inputCls} value={company} onChange={(e) => setCompany(e.target.value)} />
         </Field>
         <Field label="…or link to existing shipper">
-          <select className={inputCls} value={linkTo} onChange={(e) => setLinkTo(e.target.value)}>
-            <option value="">—</option>
-            {active.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
+          <Combobox
+            value={String(linkTo)}
+            onChange={setLinkTo}
+            placeholder="Search shippers…"
+            options={[
+              { value: '', label: '—' },
+              ...active.map((s) => ({ value: String(s.id), label: s.name })),
+            ]}
+          />
         </Field>
       </div>
       <Notes value={notes} onChange={setNotes} />

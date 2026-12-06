@@ -1,4 +1,6 @@
-"""GET /inbox, GET /inbox/{id}, POST /inbox/{id}/triage (design §8.12, §14)."""
+"""GET /inbox, GET /inbox/{id}, POST /inbox/{id}/triage, GET /attachments/{id}[/preview] (design §8.12, §14)."""
+
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -6,9 +8,11 @@ from sqlmodel import Session, col, func, select
 
 from ai_workflows.integrations.email.inbox import manual_triage
 from ai_workflows.persistence.repo import aware, one
+from ai_workflows.tools.imports.reader import list_sheets, read_sheet
 from backend.app.persistence.session import get_session
 from backend.app.services import runtime
 from models.api.request.manual_triage import ManualTriageRequest
+from models.api.response.attachment_preview import AttachmentPreviewResponse
 from models.api.response.inbox_item import AttachmentView, InboxItemResponse, ReferenceOption, TriageView
 from models.api.response.inbox_list import InboxListResponse, InboxSummary
 from models.api.response.manual_triage import ManualTriageResponse
@@ -149,9 +153,59 @@ def triage_manually(email_id: int, req: ManualTriageRequest, s: Session = Depend
     return ManualTriageResponse(email_id=email_id, label=req.label, reference=req.reference, thread_ref=None)
 
 
-@router.get("/attachments/{attachment_id}")
-def download_attachment(attachment_id: int, s: Session = Depends(get_session)):
+# Types a browser may show in a tab. Anything else (HTML, SVG, scripts, Office files) only downloads,
+# because the content type comes from the email's sender.
+INLINE_TYPES = {"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "text/plain", "text/csv"}
+PREVIEW_SUFFIXES = {".csv", ".xlsx", ".xlsm", ".xls"}
+PREVIEW_ROWS = 50
+
+
+def _attachment(s: Session, attachment_id: int) -> EmailAttachment:
     a = s.get(EmailAttachment, attachment_id)
-    if a is None:
+    if a is None or not Path(a.stored_path).is_file():
         raise HTTPException(404, "Attachment not found")
-    return FileResponse(a.stored_path, filename=a.file_name, media_type=a.content_type or None)
+    return a
+
+
+@router.get("/attachments/{attachment_id}")
+def download_attachment(attachment_id: int, inline: bool = False, s: Session = Depends(get_session)):
+    """Download an email attachment, or with ?inline=1 show a PDF, image, or text file in the browser."""
+    a = _attachment(s, attachment_id)
+    ctype = (a.content_type or "").split(";")[0].strip().lower()
+    show = inline and ctype in INLINE_TYPES
+    return FileResponse(
+        a.stored_path,
+        filename=a.file_name,
+        media_type=ctype if show else (a.content_type or "application/octet-stream"),
+        content_disposition_type="inline" if show else "attachment",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/attachments/{attachment_id}/preview", response_model=AttachmentPreviewResponse)
+def preview_attachment(
+    attachment_id: int, sheet: str | None = None, s: Session = Depends(get_session)
+) -> AttachmentPreviewResponse:
+    """The first rows of a CSV or Excel attachment (one sheet at a time)."""
+    a = _attachment(s, attachment_id)
+    if Path(a.file_name).suffix.lower() not in PREVIEW_SUFFIXES:
+        raise HTTPException(415, "Only CSV and Excel attachments can be previewed; download it instead.")
+    content = Path(a.stored_path).read_bytes()
+    try:
+        sheets = list_sheets(content, a.file_name)
+        if sheet is not None and sheet not in sheets:
+            raise HTTPException(404, f"No sheet named '{sheet}'.")
+        data = read_sheet(content, a.file_name, sheet or (sheets[0] if sheets else None))
+    except HTTPException:
+        raise
+    except Exception as e:  # unreadable or corrupt file
+        raise HTTPException(422, f"Could not read {a.file_name}: {e}") from e
+    return AttachmentPreviewResponse(
+        attachment_id=a.id,
+        file_name=a.file_name,
+        sheets=sheets,
+        sheet=data.sheet_name,
+        headers=data.headers,
+        rows=data.rows[:PREVIEW_ROWS],
+        total_rows=len(data.rows),
+    )

@@ -80,3 +80,70 @@ def test_uploaded_rfp_runs_to_checkpoint_one(client):
     assert r.status_code == 409
     shippers = client.get("/shippers").json()["items"]
     assert shippers[0]["status"] == "active" and shippers[0]["addresses"][0]["match_source"] == "approved"
+
+
+TRANSIT = b"origin,destination,transit_days,services\nAAA,BBB,5,\n"
+
+
+def test_transit_tables_list_invalidate_and_revalidate(client):
+    first = upload(client, TRANSIT, "q1.csv", "transit_table").json()["id"]
+    second = upload(client, TRANSIT.replace(b"5", b"3"), "q2.csv", "transit_table").json()["id"]
+    r = client.get("/settings/transit-tables").json()
+    assert [t["import_job_id"] for t in r["tables"]] == [second, first]
+    assert r["valid_tables"] == 2 and r["flights_in_graph"] == 1  # same pair: newest file wins
+    assert [t["flights_in_use"] for t in r["tables"]] == [1, 0]
+
+    r = client.post(f"/settings/transit-tables/{second}", json={"valid": False, "changed_by": "alex"}).json()
+    assert r["valid_tables"] == 1 and r["tables"][0]["valid"] is False
+    assert r["tables"][0]["last_changed_by"] == "alex" and r["tables"][1]["flights_in_use"] == 1
+    assert client.get("/config").json()["flights_loaded"] == 1
+
+    r = client.post(f"/settings/transit-tables/{first}", json={"valid": False, "changed_by": "alex"}).json()
+    assert r["flights_in_graph"] == 0
+    assert client.post("/settings/transit-tables/999", json={"valid": True, "changed_by": "a"}).status_code == 404
+
+
+def _inject_with_attachments(client, files):
+    import base64
+
+    body = {
+        "from_address": "buyer@shipper.test",
+        "subject": "RFP for air freight",
+        "body_text": "Please quote the attached lanes.",
+        "attachments": [
+            {"file_name": n, "content_type": ct, "content_b64": base64.b64encode(c).decode()} for n, ct, c in files
+        ],
+    }
+    return client.post("/dev/inject-email", json=body)
+
+
+def test_attachment_preview_and_inline_view(client, monkeypatch):
+    from models.config.settings import get_settings
+
+    monkeypatch.setenv("DEV_EMAIL_INJECTION", "true")
+    get_settings.cache_clear()
+    csv = b"origin,destination,tons,max_transit_days\nFRA,JFK,10,5\n"
+    html = b"<script>alert(1)</script>"
+    r = _inject_with_attachments(
+        client,
+        [("lanes.csv", "text/csv", csv), ("page.html", "text/html", html), ("a.pdf", "application/pdf", b"%PDF")],
+    )
+    assert r.status_code < 300, r.text
+    item = client.get(f"/inbox/{client.get('/inbox').json()['items'][0]['id']}").json()
+    ids = {a["file_name"]: a["id"] for a in item["attachments"]}
+
+    p = client.get(f"/attachments/{ids['lanes.csv']}/preview").json()
+    assert p["headers"] == ["origin", "destination", "tons", "max_transit_days"] and p["total_rows"] == 1
+    assert client.get(f"/attachments/{ids['a.pdf']}/preview").status_code == 415
+
+    pdf = client.get(f"/attachments/{ids['a.pdf']}?inline=1")
+    assert pdf.headers["content-disposition"].startswith("inline")
+    page = client.get(f"/attachments/{ids['page.html']}?inline=1")  # never rendered by the browser
+    assert page.headers["content-disposition"].startswith("attachment")
+    assert page.headers["x-content-type-options"] == "nosniff"
+    assert client.get(f"/attachments/{ids['lanes.csv']}").headers["content-disposition"].startswith("attachment")
+
+    rfps = client.get("/rfps").json()["items"]
+    assert rfps, "the email should be triaged as an RFP"
+    detail = client.get(f"/rfps/{rfps[0]['rfp_ref']}").json()  # original email's files are on the RFP too
+    assert {a["file_name"] for a in detail["attachments"]} == set(ids)

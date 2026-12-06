@@ -18,7 +18,8 @@ INTRO = """Hello Pricing team,
 
 Please quote a price per metric ton (USD) for each lane below. Each lane has its own lane reference.
 Partial replies are fine: send prices for some lanes now and the rest later. Please keep the lane
-reference next to each price, and keep the reference in the subject line. A CSV with the same lanes
+reference next to each price. Either reply to this same email, or if you write a new email, keep the
+reference in its subject line. A CSV with the same lanes
 is attached; you may fill in its price_per_ton column and send it back instead.
 
 Lane reference | Route | Tons | Services | Transit

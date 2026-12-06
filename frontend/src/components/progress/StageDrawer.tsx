@@ -6,6 +6,7 @@ import type { ProgressStage, RfpDetail, RfpProgress } from '../../api/types';
 import { formatTime } from '../../lib/format';
 import { useReviewer } from '../../lib/reviewer';
 import { useSteps } from '../../lib/useSteps';
+import { Attachments } from '../Attachments';
 import { CheckpointPanel } from '../checkpoints/CheckpointPanel';
 import { StepRow } from '../Timeline';
 import { Button, Empty, ErrorBox } from '../ui';
@@ -206,7 +207,15 @@ function OriginalEmail({ detail }: { detail: RfpDetail }) {
       <pre className="max-h-80 overflow-auto whitespace-pre-wrap bg-white px-3 py-2 font-sans text-sm text-slate-700">
         {detail.raw_text || '—'}
       </pre>
-      {detail.import_job_id && (
+      {detail.attachments.length > 0 && (
+        <div className="border-t border-slate-200 bg-slate-50 px-3 py-2">
+          <div className="mb-1.5 text-xs font-medium text-slate-600">
+            Attachments ({detail.attachments.length})
+          </div>
+          <Attachments items={detail.attachments} compact />
+        </div>
+      )}
+      {detail.import_job_id && !detail.attachments.some((a) => a.import_job_id === detail.import_job_id) && (
         <div className="border-t border-slate-200 bg-white px-3 py-1.5 text-xs">
           <Link className="text-blue-600 hover:underline" to={`/imports/${detail.import_job_id}`}>
             Lane file (import #{detail.import_job_id})

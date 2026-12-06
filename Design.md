@@ -1,6 +1,6 @@
 # Design Doc: RFP Response Automation
 
-**Status:** Draft v0.8 (implementation decisions folded in; see section 20)
+**Status:** Draft v0.9 (implementation decisions folded in; see section 20)
 **Owner:** Arpnik
 **Last updated:** 2026-12-05
 
@@ -78,6 +78,7 @@ The model name and its parameters are in `.env` so they can be changed without a
 |---|---|---|
 | Route priority | Fewest legs, then shortest total transit time | Fewest legs, then shortest total transit time; shortest total transit time, then fewest legs; lowest cost (disabled until cost data is imported) |
 | Maximum legs per route | 2 | 1 to 4. Applies the next time routes are planned. |
+| Transit tables | every upload valid | Each uploaded transit-table file can be invalidated or re-validated as a whole (§7.5). Stored as the `active` flag of that file's `flight` rows; each change is an `agent_step` with the reviewer's name. |
 
 ## 4. System architecture
 
@@ -223,7 +224,8 @@ rfp-response-automation/
 │   ├── llm/                        LlamaIndex Anthropic client, prompt templates, structured calls
 │   ├── persistence/                database engine and sessions, repositories
 │   ├── tools/
-│   │   ├── routing/                deterministic routing engine
+│   │   ├── routing/                deterministic routing engine (engine.py), in-memory transit graph (graph.py),
+│   │   │                           and the DB-backed transit-table service that keeps them in step (transit.py)
 │   │   ├── shipper_matching/       deterministic sender matching and spam signals
 │   │   ├── references/             reference code generation and matching rules
 │   │   ├── triage/                 deterministic triage rules, then the LLM triage call
@@ -295,8 +297,8 @@ RFPs, transit tables, and pricing replies can arrive as CSV or Excel files, eith
 
 ### 6.3 Where imports come from
 
-- **Uploads:** RFP sheets and transit tables uploaded in the UI. The transit table comes only from an upload; nothing is seeded. An RFP that reaches routing with no transit table loaded waits at the `transit_table_required` checkpoint, and every waiting RFP continues as soon as one is uploaded.
-- **Email attachments:** an RFP sent by a shipper, or a pricing reply with a spreadsheet, is processed the same way. The attachment is stored against its email.
+- **Uploads:** RFP sheets and transit tables uploaded in the UI. Transit tables come only from uploads; nothing is seeded. Uploads are additive: each mapped transit table adds its flights to the database and to the in-memory routing graph next to the earlier valid files (§7.5). An RFP that reaches routing with no valid transit table waits at the `transit_table_required` checkpoint, and every waiting RFP continues as soon as one is uploaded or re-validated.
+- **Email attachments:** an RFP sent by a shipper, or a pricing reply with a spreadsheet, is processed the same way. The attachment is stored against its email, and can be viewed and downloaded from the Inbox and from the Intake stage of the RFP's workflow progress (§13.1).
 - **Our outbound quote:** the quote email is text. It may also include a CSV attachment in our canonical layout, which needs no mapping.
 
 ## 7. Agents, workflow, and LLM calls
@@ -313,7 +315,7 @@ ingest (import file, map columns, validate; RFP reference and one lane reference
   → discover_shipper (match sender; [interrupt: shipper_review] if no approved match)
   → parse_requirements (LLM for every lane in batches, keyword rules as a cross-check)
   → [interrupt: requirement_confirmation] if any lane is ambiguous or the two disagree
-  → plan_routes (deterministic; [interrupt: transit_table_required] until a transit table is uploaded)
+  → plan_routes (deterministic, over the in-memory transit graph; [interrupt: transit_table_required] until a valid transit table exists)
   → [interrupt: lane_override] if any lane is infeasible
   → [interrupt: route_plan_approval]                    CHECKPOINT 1 (approve, edit routes, decline, re-plan, or close)
   → create_lane_references (registers each lane reference, expected sender = pricing address)
@@ -410,7 +412,7 @@ Langfuse is for developers and cost tracking. The Agent Orchestration panel is f
 | `triage_email.py` | Deterministic rules, then LLM (`EmailTriage`) | Any inbound email | Label, confidence, threshold, reasoning, evidence |
 | `discover_shipper.py` | Deterministic (shipper matching), plus `ContactExtraction` | Sender address, sender domain, From header | Matched shipper, or a pending shipper and a review interrupt |
 | `parse_requirements.py` | LLM per batch of lanes, keyword rules as cross-check | Raw requirement text per lane | Services and notes per lane; disagreements to requirement confirmation |
-| `plan_routes.py` | Deterministic (routing engine) | Lane, transit table, required services, route priority setting | Candidate routes and selected route per lane |
+| `plan_routes.py` | Deterministic (routing engine) | Lane, the in-memory transit graph, required services, route priority and max-legs settings | Candidate routes and selected route per lane |
 | `create_lane_references.py` | Deterministic | Approved routes | Registers each lane reference (created at ingest) with the pricing address as expected sender |
 | `send_pricing_requests.py` | Email | Approved routes and lane references | One pricing request email per RFP (lane table and CSV), Message-ID stored on each lane's request row |
 | `await_pricing_replies.py` | Poller | Pending lane references and Message-IDs | Matched replies, which resume the graph |
@@ -429,9 +431,22 @@ Langfuse is for developers and cost tracking. The Agent Orchestration panel is f
 
 ### 7.5 Routing engine
 
-The routing engine lives in `ai_workflows/tools/routing/`. It has no LLM dependency and no I/O of its own. Its inputs are the transit table, a lane, and the route priority setting. Its outputs are candidate routes and the selected route.
+The routing engine lives in `ai_workflows/tools/routing/`. It has no LLM dependency and no I/O of its own. Its inputs are the transit graph, a lane, and the route priority and max-legs settings. Its outputs are every candidate route, the selected route, and, for an infeasible lane, the reason and the nearest partial routes.
 
-**Route search.** The engine builds a graph of airports from the transit table and enumerates every route with at most the configured number of legs (the "maximum legs" setting, default 2) that serves the lane. A route is kept only if every requested service is available on every leg, and its total transit time is within the lane's maximum.
+**Transit graph (in memory).** The graph is an adjacency map (`origin airport → flights leaving it`) held once per backend process, so routing never reads the `flight` table.
+
+- **Source of truth:** the database. A `flight` row belongs to one transit-table upload (`import_job_id`); `active` says whether that upload is valid.
+- **Startup:** the app builds the graph from every active flight before it serves requests (`load_graph_from_db`). If anything reads the graph before that (tests, scripts), it is loaded on first use.
+- **Upload (additive):** a mapped transit table's rows are written to `flight`, then added to the graph. Earlier valid uploads stay. Loading the same import twice adds nothing.
+- **Newest file wins:** when several valid uploads have flights for the same origin→destination pair, only the flights from the newest upload (highest import job ID) are used for that pair. Duplicates inside one file are all kept. Settings shows, per file, how many flights are in use and how many are hidden by a newer file.
+- **Invalidate / re-validate:** a whole uploaded file at a time, from Settings. The database is updated first, then the graph. Rows are never deleted. Re-validating resumes RFPs waiting at `transit_table_required`.
+- **Consistency:** writers (upload, invalidate, re-validate) hold one lock across the database write and the graph update, and publish a new immutable snapshot. A lane being routed reads one snapshot, so it never sees a half-applied change.
+- **Effect on RFPs:** routes already chosen are stored on `route` rows and are not changed. New routing, and re-plans at Checkpoint 1, use the current graph.
+- **Scope:** the graph is per process. The API process runs every workflow, so this is one graph. Running several API processes would need a reload signal (future work).
+
+**Route search.** For each lane, a depth-first search from the origin enumerates every simple route (no airport visited twice) to the destination with at most the configured number of legs (the "maximum legs" setting, default 2). Every route is evaluated and kept as a candidate, so the reviewer can pick another at Checkpoint 1. A route is feasible only if every requested service is available on every leg (standard general cargo is the baseline that every flight carries) and its total transit time is within the lane's maximum.
+
+**Infeasible lanes.** If no route is feasible, the reason says which of these applies: no route within the leg limit, every route too slow (with the fastest time), or services missing (with the list). The three nearest partial routes (fewest unmet services, then smallest overrun, then the priority order) go to the lane override checkpoint.
 
 **Route priority.** The selected route is chosen by the user's setting:
 
@@ -441,7 +456,7 @@ The routing engine lives in `ai_workflows/tools/routing/`. It has no LLM depende
 
 **Transit time.** Each leg's transit days from the table are summed to give a route's total. Connection time is not modeled (assumption A3).
 
-Each selected route records the rule and the setting that produced it, so it can be traced like any other step.
+Ties under the priority rule are broken by the route's path text, so the same input always selects the same route. Each selected route records the rule and the setting that produced it, and the step records which transit-table uploads the graph was built from, so it can be traced like any other step.
 
 ## 8. Email integration
 
@@ -492,7 +507,7 @@ Triage never sends a reply. An email labeled `other` is shown in the inbox, and 
 
 ### 8.5 Matching replies to lanes and proposals
 
-1. Each outgoing email carries three markers: a reference in the subject (such as `[RFP-7Q2K-L03]`), an `X-RFP-Ref` header, and a footer line that repeats the reference.
+1. Each outgoing email carries three markers: a reference in the subject (such as `[RFP-7Q2K-L03]`), an `X-RFP-Ref` header, and a footer that repeats the reference and tells the reader how to respond: reply to the same email, or, in a new email, keep the reference in the subject line.
 2. The app stores each outgoing Message-ID against its reference.
 3. A reply is matched first by reference, then by `In-Reply-To`, then by subject. Each match must also pass the expected-sender check (D10).
 4. An email that carries references for two different RFPs or proposals is `needs_review`.
@@ -610,6 +625,7 @@ Any email that triage can't label with confidence, and any email a human wants t
 
 - **Tabs:** All, Needs review, RFP, Pricing, Shipper, Other, each with a count.
 - **Each email shows:** the full text, headers, attachments, sender, authentication signals, the agent's label, confidence, the threshold used, reasoning, and the evidence spans highlighted in the text.
+- **Attachments:** every file can be downloaded. CSV and Excel files have **View**, which shows a preview table (first 50 rows, one tab per sheet) in the page. PDFs, images, and plain text open in a new browser tab. Any other type (HTML, SVG, Office documents) can only be downloaded, because its content type comes from the sender, and every attachment is served with `X-Content-Type-Options: nosniff`.
 - **Actions:** mark the email as an RFP, a pricing reply, a shipper reply, or other. The human's choice is recorded with the reviewer's name. Processing then runs the matching node, with `actor = human` in its audit row.
 - **Reference help:** if a human marks an email as a pricing or shipper reply, the UI asks which lane or proposal it belongs to, from a list of open references, and records that link.
 
@@ -632,7 +648,7 @@ Tables are SQLModel classes in `models/db/`. Domain objects are plain Pydantic m
 | `shipper_address` | id, shipper_id, email (unique), match_source | match_source: approved, linked, suggested. Only approved addresses receive email. |
 | `rfp` | id, rfp_ref (unique), shipper_id (nullable until reviewed), sender_address, subject, import_job_id, received_at, status | Status includes pending_review |
 | `lane` | id, rfp_id, seq, lane_ref (unique, set at ingest), import_job_id, source_row, origin, destination, tons, max_transit_days, raw_requirements_text, parsed_requirements, requirements_notes, requirements_method, requirements_confidence, keyword_services, ambiguous_phrases, status, decline_reason | Status: parsed, infeasible, routed, declined, priced, quoted, accepted, rejected |
-| `flight` | id, import_job_id, origin, destination, transit_days, services (set) | Loaded from the transit table |
+| `flight` | id, import_job_id, source_row, origin, destination, transit_days, services (set), active | One row per flight in an uploaded transit table. `active` = the upload is valid; invalidating a file clears it on all of its rows. Routing reads the in-memory graph built from the active rows (§7.5). |
 | `route` | id, lane_id, total_transit_days, legs (ordered), services_met, services_unmet, selected, rule_applied, priority_setting | Candidate routes; one is selected per lane |
 | `pricing_request` | id, lane_id, sent_at, message_id, body, status, attempts | One row per lane; the lanes of one RFP share the Message-ID of the single request email |
 | `pricing_response` | id, pricing_request_id, email_message_id, price_per_ton, currency, unclear, unclear_reason, raw_text, method, confidence, is_current | One row per price received; only the latest per lane is current |
@@ -663,7 +679,7 @@ Settings from `.env` are not stored in the database. The model name and paramete
 5. **Checkpoint 1 (route plan):** reviews the selected route for each lane and any infeasible lanes. Approves, edits a route, or declines a lane.
 6. **Checkpoint 2 (quote):** reviews the drafted quote and prices, edits if needed, and approves for sending.
 7. Approves or edits clarification requests before they go to a shipper.
-8. Sets the route priority in the settings page.
+8. Sets the route priority and maximum legs in the settings page, and invalidates or re-validates uploaded transit tables there.
 9. Answers any shipper questions the agent passes on.
 10. Watches the waiting time on each proposal and decides whether to chase.
 11. Monitors kickoff status.
@@ -766,7 +782,7 @@ flowchart TD
 | Column mapping review | An import's headers aren't mapped with confidence | Original headers, sample values, proposed mapping with reasoning | Confirm, correct any column, or reject the file | Using that file's rows |
 | New shipper review | Sender matches no approved shipper | Prefilled form: name, address, domain, parsed lanes, spam and authentication signals | Approve as new shipper, link to an existing shipper, or block the sender | Everything for that RFP, including any email |
 | Requirement confirmation | Requirement parser is ambiguous, or the LLM and keyword rules disagree | Raw text, proposed services, notes, the disagreement | Confirm, edit services | Route planning for that lane |
-| Transit table required | Routing starts and no transit table is loaded | What is missing | Upload the transit table on the Imports page | Route planning for every waiting RFP |
+| Transit table required | Routing starts and the transit graph is empty (no valid transit table) | What is missing | Upload a transit table on the Imports page, or re-validate one in Settings | Route planning for every waiting RFP |
 | Lane override | Lane is infeasible | Reason, nearest partial routes | Decline lane, or accept a partial route | Pricing for that lane |
 | CHECKPOINT 1: Route plan | All lanes routed or declined | Selected route per lane, unmet services, priority and max-legs settings used | Approve, edit a route, decline a lane, re-plan with current settings, or close the RFP | Pricing requests |
 | Pricing review | Reviewer chooses to enter prices, or follow-ups run out | Missing and unclear lanes, last price and reply text | Enter a price per ton, or decline the lane | The quote draft |
@@ -798,7 +814,7 @@ The panel is docked on the right of every page, focused on the RFP in view (or o
 Each RFP page opens with a **Workflow progress** card that shows where the run is, in the style of a Step Functions execution graph.
 
 - **Pipeline (default):** nine stages left to right: Intake, Shipper review, Requirements, Route planning, Route approval (CP1), Pricing, Quote & send (CP2), Shipper decision, Kickoff. Each shows its status and a one-line summary (for example `2/5 routed, 3 infeasible` or `3/5 lanes priced`). Loops are counters: pricing follow-ups sent, and clarifications or answers sent to the shipper.
-- **Stage cards:** each stage has a header coloured by status and a white body with a status tag, the summary, and any loop counter. Clicking **Intake** shows the shipper's original email (the page no longer has a separate Original request card).
+- **Stage cards:** each stage has a header coloured by status and a white body with a status tag, the summary, and any loop counter. Clicking **Intake** shows the shipper's original email with its attachments, each viewable and downloadable as in the Inbox (§8.12). The page has no separate Original request card.
 - **Full flowchart (toggle):** starts at a "Shipper emailed an RFP" box (sender, time, subject), then every graph node with the graph's own edges and branch labels (`replan`, `followup`, `accept`, `reject`, …), drawn with React Flow on a white background (forced light, whatever the OS theme) with black arrows. The path the run took is solid; untaken branches are dashed; each node shows how many steps it recorded; every exit to the end is its own End marker.
 - **Statuses:** pending, running, waiting for a person (amber, "Needs you"), waiting for an email reply, done, error (red), stopped (the run ended here early, such as a blocked sender), and skipped.
 - **Blockers:** stages that need a person or have failed are also listed as buttons above the graph, below the status legend.
@@ -820,10 +836,12 @@ Request and response models are in `models/api/request/` and `models/api/respons
 | GET | `/inbox/{message_id}` | none | `InboxItemResponse` | One email with its triage, attachments, evidence, and threshold |
 | POST | `/inbox/{message_id}/triage` | `ManualTriageRequest` | `ManualTriageResponse` | Human labels an email, links it to a reference, and processes it |
 | GET | `/settings/route-priority` | none | `RoutePrioritySettingResponse` | Current route priority and available options |
-| PUT | `/settings/route-priority` | `RoutePrioritySettingRequest` | `RoutePrioritySettingResponse` | Change route priority |
+| PUT | `/settings/route-priority` | `RoutePrioritySettingRequest` | `RoutePrioritySettingResponse` | Change route priority and maximum legs |
+| GET | `/settings/transit-tables` | none | `TransitTablesResponse` | Uploaded transit-table files, newest first: flights, flights in use by the graph, valid or not, and who last changed it |
+| POST | `/settings/transit-tables/{import_id}` | `TransitTableActionRequest` | `TransitTablesResponse` | Invalidate or re-validate one whole file; updates the database and the in-memory graph |
 | POST | `/rfps` | `IngestRfpRequest` | `RfpResponse` | Start an RFP run from an import |
 | GET | `/rfps` | none | `RfpListResponse` | RFPs in progress, by status |
-| GET | `/rfps/{rfp_ref}` | none | `RfpDetailResponse` | RFP with lanes, references, and status |
+| GET | `/rfps/{rfp_ref}` | none | `RfpDetailResponse` | RFP with lanes, references, status, and the original email's attachments |
 | GET | `/rfps/{rfp_ref}/progress` | none | `RfpProgressResponse` | Stage pipeline and flowchart: each stage's status, blockers, errors, and the path taken (§13.1) |
 | GET | `/rfps/{rfp_ref}/lanes/{lane_ref}` | none | `LaneDetailResponse` | Lane detail with candidate routes |
 | POST | `/rfps/{rfp_ref}/checkpoints/{checkpoint_id}/decision` | `CheckpointDecisionRequest` | `CheckpointResponse` | Approve, edit, or reject; resumes the graph |
@@ -834,7 +852,8 @@ Request and response models are in `models/api/request/` and `models/api/respons
 | PUT | `/rfps/{rfp_ref}/kickoff` | `KickoffRescheduleRequest` | `ProposalResponse` | Reschedule the kickoff and send an updated invite |
 | GET | `/rfps/{rfp_ref}/kickoff.ics` | none | calendar file | Download the invite |
 | GET | `/steps` | none (filters as query params) | `AgentStepListResponse` | Audit trail across RFPs, for the full Orchestration page |
-| GET | `/attachments/{attachment_id}` | none | file | Download an email attachment |
+| GET | `/attachments/{attachment_id}` | none (`?inline=1` to view) | file | Download an email attachment; with `inline`, PDFs, images, and plain text are shown in the browser instead |
+| GET | `/attachments/{attachment_id}/preview` | none (`?sheet=`) | `AttachmentPreviewResponse` | First 50 rows of a CSV or Excel attachment, and its sheet names |
 | GET | `/config`, `/health` | none | JSON | Read-only settings for the UI; poller status |
 | POST | `/dev/inject-email` | `InjectEmailRequest` | message ID | Development only (`DEV_EMAIL_INJECTION`): process a simulated inbound email |
 | GET | `/shippers` | none | `ShipperListResponse` | Known shippers, their status, and their addresses |
@@ -873,6 +892,7 @@ In the email paths, `{message_id}` is the stored email's numeric ID. The simulat
 ## 16. Testing strategy
 
 - **Routing engine:** unit tests on the transit table, including the disconnected FAI and ANC component, lanes with no direct flight, requirement matching, route-limit edge cases, and each route priority setting.
+- **Transit graph:** newest-file-wins merging, additive uploads, invalidate and re-validate (database and graph), rebuilding from the database after a restart, and routing not re-reading the `flight` table.
 - **Column mapping:** tests with the sample headers, with renamed headers, with reordered columns, and with headers that match no alias, checking that deterministic matches are used before the LLM.
 - **Reference matching:** tests for a correct reference from the expected sender, the same reference from a marketing sender (must not match), two references in one email, a reply with no reference that matches by In-Reply-To, and a reply with nothing that matches.
 - **Triage:** tests for each label, the threshold boundary (just below and just above), and the stored `threshold_used` on each triage row.
@@ -964,7 +984,7 @@ All assumptions are listed here. Items marked **(open)** need an answer from the
 | A24 | Langfuse hosting | Langfuse Cloud, free tier, and optional. Without keys (or if Langfuse fails), traces go to a rolling local JSON log in `logs/`. | Decided for this build (v0.6 Cloud; v0.7 optional with local log) |
 | A25 | Route data | Routing uses only the transit table we're given. No live schedules or cost data. | Decided for this build |
 | A26 | LLM model | `claude-sonnet-5-5` by default, effort `medium`; changeable in `.env`. | Decided for this build |
-| A27 | Transit table source | Uploaded in the UI only; no seeding. RFPs wait at `transit_table_required` until one is loaded. | Decided for this build |
+| A27 | Transit table source | Uploaded in the UI only; no seeding. Uploads are additive, the newest file wins for a shared airport pair, and files can be invalidated or re-validated in Settings. RFPs wait at `transit_table_required` until a valid one exists. | Decided for this build (v0.9) |
 | A28 | Kickoff time | Two days after acceptance at 10:00 UTC by default. A time proposed in the shipper's acceptance email overrides it, and the reviewer can change it at kickoff approval or reschedule later in the UI. The invite is sent only after approval. | Decided for this build |
 | A29 | Pricing follow-up | Sent only when a reviewer clicks "Send follow-up"; it lists only the missing lanes. After two follow-ups, the pricing review checkpoint opens. | Decided for this build |
 | A30 | Outbound email without a mailbox | Not supported: there is no development outbox. Inject mode covers inbound mail only. | Decided for this build |
@@ -972,6 +992,13 @@ All assumptions are listed here. Items marked **(open)** need an answer from the
 | A31 | Lane references | Created at ingest, so every lane has its reference from the start; registered as pricing references after Checkpoint 1. | Decided for this build |
 
 ## 20. Change log
+
+**v0.9 (2026-12-05): in-memory transit graph, attachments on the RFP, UI polish.**
+
+- **Transit graph (§7.5, A27):** routing reads an in-memory graph built from the database at startup and updated on every upload, instead of reading the `flight` table for each run. Uploads are now additive (before, a new transit table replaced the old one). For the same airport pair, the newest file wins. Settings lists every uploaded file and can invalidate or re-validate it (new `GET`/`POST /settings/transit-tables`). Existing databases need no migration: tables replaced under the old behaviour show as invalidated and can be re-validated.
+- **Attachments (§8.12, §13.1):** the original email's attachments show in the Intake stage of the RFP progress drawer. CSV and Excel files preview as a table, PDFs and images open in a tab, and every file downloads (new `/attachments/{id}/preview`, `?inline=1`).
+- **Reference footer (§8.5):** outgoing emails now say to either reply to the same email or keep the reference in the subject of a new email.
+- **UI:** every dropdown is a type-to-search combobox. The left menu collapses to icons (kept in the browser).
 
 **v0.8 (2026-12-05): AirQuote, workflow graph, collapsible panel, Langfuse SDK 5.**
 

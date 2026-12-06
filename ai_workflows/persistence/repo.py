@@ -18,6 +18,7 @@ from models.db.tables import (
     Checkpoint,
     EmailMessage,
     Flight,
+    ImportJob,
     Lane,
     PricingRequest,
     PricingResponse,
@@ -116,14 +117,38 @@ def routes_for(s: Session, lane_id: int) -> list[RouteRow]:
     return list(s.exec(select(RouteRow).where(RouteRow.lane_id == lane_id).order_by(col(RouteRow.id))).all())
 
 
-def active_flights(s: Session) -> list[FlightDomain]:
-    rows = s.exec(select(Flight).where(Flight.active == True)).all()
-    return [
-        FlightDomain(
-            origin=r.origin, destination=r.destination, transit_days=r.transit_days, services=frozenset(r.services)
-        )
-        for r in rows
-    ]
+def _flight(r: Flight) -> FlightDomain:
+    return FlightDomain(
+        origin=r.origin,
+        destination=r.destination,
+        transit_days=r.transit_days,
+        services=frozenset(r.services),
+        table_id=r.import_job_id,
+    )
+
+
+def active_flights_by_table(s: Session) -> dict[int, list[FlightDomain]]:
+    """Every valid transit-table upload's flights, keyed by import job id (the in-memory graph's input)."""
+    out: dict[int, list[FlightDomain]] = {}
+    for r in s.exec(select(Flight).where(Flight.active == True).order_by(col(Flight.id))).all():
+        out.setdefault(r.import_job_id or 0, []).append(_flight(r))
+    return out
+
+
+def flights_of_table(s: Session, import_job_id: int) -> list[FlightDomain]:
+    rows = s.exec(select(Flight).where(Flight.import_job_id == import_job_id).order_by(col(Flight.id))).all()
+    return [_flight(r) for r in rows]
+
+
+def set_table_active(s: Session, import_job_id: int, active: bool) -> tuple[int, str]:
+    """Mark every flight of one upload valid or invalid. Returns (rows, file name)."""
+    job = s.get(ImportJob, import_job_id)
+    rows = s.exec(select(Flight).where(Flight.import_job_id == import_job_id)).all()
+    if job is None or not rows:
+        raise ValueError(f"Import #{import_job_id} is not a loaded transit table.")
+    for r in rows:
+        r.active = active
+    return len(rows), job.file_name
 
 
 def current_price(s: Session, lane_id: int) -> PricingResponse | None:

@@ -10,6 +10,7 @@ class Flight(BaseModel):
     destination: str
     transit_days: int
     services: frozenset[Service] = frozenset()
+    table_id: int | None = None  # the transit-table upload (import job) this flight came from
 
 
 class RouteLeg(BaseModel):

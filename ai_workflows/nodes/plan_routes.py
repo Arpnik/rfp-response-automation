@@ -6,8 +6,10 @@ from ai_workflows.nodes._common import consume_if_open, resuming, wait_for_human
 from ai_workflows.observability.langfuse_client import emit_span
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
-from ai_workflows.persistence.repo import active_flights, active_lanes, lanes_for, one, routes_for, routing_settings
-from ai_workflows.tools.routing.engine import plan_lane
+from ai_workflows.persistence.repo import active_lanes, lanes_for, one, routes_for, routing_settings
+from ai_workflows.tools.routing.engine import route_lane
+from ai_workflows.tools.routing.graph import GraphSnapshot
+from ai_workflows.tools.routing.transit import current_graph
 from models.db.tables import Lane, RouteRow
 from models.domain.enums import Actor, CheckpointType, LaneStatus, Service
 from models.domain.routing import LaneRequest, Route
@@ -35,9 +37,8 @@ def plan_routes(state: RfpWorkflowState) -> dict:
     payload = resuming(state, CheckpointType.LANE_OVERRIDE)
     if payload is None:
         while True:
-            with session_scope() as s:
-                flights = active_flights(s)
-            if flights:
+            graph = current_graph()  # in memory; built from the DB at app start, updated on upload
+            if not graph.empty:
                 consume_if_open(state, CheckpointType.TRANSIT_TABLE_REQUIRED)
                 break
             wait_for_human(
@@ -45,9 +46,9 @@ def plan_routes(state: RfpWorkflowState) -> dict:
                 CheckpointType.TRANSIT_TABLE_REQUIRED,
                 {},
                 node="plan_routes",
-                reasoning="No transit table is loaded, so no lane can be routed.",
+                reasoning="No valid transit table is loaded, so no lane can be routed.",
             )
-        infeasible = _plan_all(state, flights)
+        infeasible = _plan_all(state, graph)
         if not infeasible:
             return {"branch": "next"}
         payload = {"lanes": infeasible}
@@ -62,7 +63,7 @@ def plan_routes(state: RfpWorkflowState) -> dict:
     return {"branch": "next"}
 
 
-def _plan_all(state: RfpWorkflowState, flights) -> list[dict]:
+def _plan_all(state: RfpWorkflowState, graph: GraphSnapshot) -> list[dict]:
     with session_scope() as s:
         settings = routing_settings(s)
         lanes = [
@@ -74,7 +75,7 @@ def _plan_all(state: RfpWorkflowState, flights) -> list[dict]:
         req = LaneRequest(
             origin=o, destination=d, max_transit_days=max_days, required_services=[Service(x) for x in services]
         )
-        plan = plan_lane(flights, req, settings)
+        plan = route_lane(graph.adjacency, req, settings)
         with session_scope() as s:
             s.exec(delete(RouteRow).where(col(RouteRow.lane_id) == lane_id))
             selected_id = None
@@ -100,7 +101,10 @@ def _plan_all(state: RfpWorkflowState, flights) -> list[dict]:
         record_step(
             "plan_routes",
             "route_lane",
-            source_ref=f"transit_table:{len(flights)} flights; lane:{ref}",
+            source_ref=(
+                f"transit_graph:{graph.flight_count} flights from import(s) "
+                f"{', '.join(f'#{t}' for t in graph.tables)}; lane:{ref}"
+            ),
             thread_ref=state.rfp_ref,
             lane_ref=ref,
             reasoning=(

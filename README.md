@@ -233,7 +233,7 @@ uv run python -m backend.app.manage reset-db         # delete ALL app data and r
    1. On **Imports**, upload `data/Air_Freight_RFP_Mock_Data.xlsx` as *Transit table (flights)*.
    2. Pick the *Transit Table* sheet, and confirm the column mapping if asked.
 
-   Once mapped, the flights load automatically (the status bar shows the count). Routing waits until a transit table is loaded, and any RFP that was waiting continues.
+   Once mapped, the flights are added to the in-memory routing graph (the status bar shows the count). Routing waits until a transit table is loaded, and any RFP that was waiting continues. Later uploads are added to the earlier ones (for the same airport pair, the newest file wins). To stop using a file, invalidate it under **Settings → Transit tables**; you can re-validate it later.
 2. **Start an RFP.** Use any one of these:
    - **Real email:** send the sample sheet as an attachment to `APP_EMAIL` from any mailbox you own. It appears within `EMAIL_POLL_SECONDS`.
    - **Simulator:** `uv run python -m scripts.simulator run shipper/new_rfp`

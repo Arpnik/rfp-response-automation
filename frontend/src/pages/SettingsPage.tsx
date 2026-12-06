@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api/client';
-import type { RoutingSettings } from '../api/types';
-import { Badge, Button, Card, ErrorBox, Field, inputCls, Loading } from '../components/ui';
+import type { RoutingSettings, TransitTable } from '../api/types';
+import { Badge, Button, Card, Empty, ErrorBox, Field, Loading } from '../components/ui';
 import { formatTime } from '../lib/format';
 import { usePanel } from '../lib/panel';
 import { useReviewer } from '../lib/reviewer';
+import { Combobox } from '../components/Combobox';
 
 export function SettingsPage() {
   const { setFocus } = usePanel();
@@ -16,6 +18,7 @@ export function SettingsPage() {
     <div className="max-w-3xl space-y-4">
       <h1 className="text-lg font-semibold">Settings</h1>
       {q.data ? <RoutingForm key={q.data.changed_at ?? 'x'} current={q.data} /> : <Loading />}
+      <TransitTablesCard />
       {config.data && (
         <Card title="Environment (read-only, from .env)">
           <dl className="grid grid-cols-[200px_1fr] gap-y-1.5 text-sm">
@@ -80,15 +83,12 @@ function RoutingForm({ current }: { current: RoutingSettings }) {
           label="Maximum legs per route"
           hint="1 = direct flights only. More legs find more routes but can be slower."
         >
-          <select
-            className={`${inputCls} w-24`}
-            value={maxLegs}
-            onChange={(e) => setMaxLegs(Number(e.target.value))}
-          >
-            {[1, 2, 3, 4].map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
+          <Combobox
+            className="w-24"
+            value={String(maxLegs)}
+            onChange={(v) => setMaxLegs(Number(v))}
+            options={[1, 2, 3, 4].map((n) => ({ value: String(n), label: String(n) }))}
+          />
         </Field>
         <ErrorBox error={m.error} />
         <div className="flex items-center gap-3">
@@ -114,6 +114,127 @@ function RoutingForm({ current }: { current: RoutingSettings }) {
           </details>
         )}
       </div>
+    </Card>
+  );
+}
+
+/** Uploaded transit-table files: which ones feed the in-memory routing graph, and invalidating them. */
+function TransitTablesCard() {
+  const { reviewer } = useReviewer();
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['transit-tables'], queryFn: api.transitTables });
+  const m = useMutation({
+    mutationFn: ({ id, valid }: { id: number; valid: boolean }) =>
+      api.setTransitTableValid(id, valid, reviewer),
+    onSuccess: (d) => {
+      qc.setQueryData(['transit-tables'], d);
+      qc.invalidateQueries({ queryKey: ['config'] });
+    },
+  });
+  const toggle = (t: TransitTable) => {
+    if (
+      t.valid &&
+      !window.confirm(
+        `Invalidate "${t.file_name}"? Its ${t.flights} flights leave the routing graph. ` +
+          'Routes already chosen stay as they are; new routing and re-plans will not use them.',
+      )
+    )
+      return;
+    m.mutate({ id: t.import_job_id, valid: !t.valid });
+  };
+  const d = q.data;
+  return (
+    <Card
+      title="Transit tables"
+      actions={
+        d && (
+          <span className="text-xs text-slate-500">
+            Routing graph: <b>{d.flights_in_graph}</b> flights from <b>{d.valid_tables}</b> valid file
+            {d.valid_tables === 1 ? '' : 's'}
+          </span>
+        )
+      }
+    >
+      <p className="mb-3 text-xs text-slate-500">
+        Every uploaded transit table adds its flights to the routing graph, which is kept in memory and
+        rebuilt from the database when the app starts. If two valid files have a flight between the same two
+        airports, the newest file's flights are used. Invalidating a file removes all of its flights from
+        routing; re-validate it to bring them back. Routes already chosen for RFPs are not changed. Use{' '}
+        <i>Re-plan</i> at the route plan checkpoint to pick up the change.
+      </p>
+      {q.isLoading && <Loading />}
+      <ErrorBox error={q.error ?? m.error} />
+      {d && d.tables.length === 0 && (
+        <Empty>
+          No transit table uploaded yet.{' '}
+          <Link className="text-blue-600 hover:underline" to="/imports">
+            Upload one on the Imports page →
+          </Link>
+        </Empty>
+      )}
+      {d && d.tables.length > 0 && (
+        <table className="w-full text-sm">
+          <thead className="text-left text-xs text-slate-500">
+            <tr>
+              <th className="pb-1.5 font-medium">File</th>
+              <th className="pb-1.5 font-medium">Uploaded</th>
+              <th className="pb-1.5 text-right font-medium">Flights</th>
+              <th className="pb-1.5 text-right font-medium">In use</th>
+              <th className="pb-1.5 pl-3 font-medium">Status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {d.tables.map((t) => {
+              const hidden = t.valid ? t.flights - t.flights_in_use : 0;
+              return (
+                <tr
+                  key={t.import_job_id}
+                  className={`border-t border-slate-100 ${t.valid ? '' : 'text-slate-400'}`}
+                >
+                  <td className="py-1.5 pr-2">
+                    <Link className="text-blue-600 hover:underline" to={`/imports/${t.import_job_id}`}>
+                      {t.file_name}
+                    </Link>
+                    {t.sheet_name && <span className="text-xs text-slate-400"> · {t.sheet_name}</span>}
+                  </td>
+                  <td className="pr-2 text-xs whitespace-nowrap">{formatTime(t.uploaded_at)}</td>
+                  <td className="text-right">{t.flights}</td>
+                  <td
+                    className="text-right"
+                    title={
+                      hidden
+                        ? `${hidden} flight(s) hidden by a newer file for the same airport pair`
+                        : undefined
+                    }
+                  >
+                    {t.valid ? t.flights_in_use : '—'}
+                    {hidden > 0 && <span className="text-xs text-amber-600"> ({hidden} hidden)</span>}
+                  </td>
+                  <td className="pl-3">
+                    <Badge tone={t.valid ? 'green' : 'slate'}>{t.valid ? 'Valid' : 'Invalidated'}</Badge>
+                    {t.last_changed_by && (
+                      <div className="text-[11px] text-slate-400">
+                        by {t.last_changed_by} · {formatTime(t.last_changed_at)}
+                      </div>
+                    )}
+                  </td>
+                  <td className="text-right">
+                    <Button
+                      variant={t.valid ? 'danger' : 'secondary'}
+                      className="px-2 py-0.5 text-xs"
+                      busy={m.isPending && m.variables?.id === t.import_job_id}
+                      onClick={() => toggle(t)}
+                    >
+                      {t.valid ? 'Invalidate' : 'Re-validate'}
+                    </Button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
     </Card>
   );
 }

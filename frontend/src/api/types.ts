@@ -120,7 +120,7 @@ export interface InboxItem {
   dmarc: string | null;
   spam_verdict: string | null;
   thread_ref: string | null;
-  attachments: { id: number; file_name: string; content_type: string | null; import_job_id: number | null }[];
+  attachments: Attachment[];
   triage: TriageView[];
   open_review_reasons: string[];
   threshold: number;
@@ -245,6 +245,7 @@ export interface RfpDetail {
   proposal: Proposal | null;
   pricing: { requested: boolean; priced: number; missing: string[]; unclear: string[]; followups: number };
   import_job_id: number | null;
+  attachments: Attachment[];
   graph: GraphStatus;
 }
 
@@ -364,4 +365,40 @@ export interface RfpProgress {
   stages: ProgressStage[];
   nodes: ProgressNode[];
   edges: ProgressEdge[];
+}
+
+export interface Attachment {
+  id: number;
+  file_name: string;
+  content_type: string | null;
+  import_job_id: number | null;
+}
+
+export interface AttachmentPreview {
+  attachment_id: number;
+  file_name: string;
+  sheets: string[];
+  sheet: string | null;
+  headers: string[];
+  rows: (string | number | boolean | null)[][];
+  total_rows: number;
+}
+
+export interface TransitTable {
+  import_job_id: number;
+  file_name: string;
+  sheet_name: string | null;
+  uploaded_at: string;
+  source_ref: string | null;
+  flights: number;
+  valid: boolean;
+  flights_in_use: number;
+  last_changed_by: string | null;
+  last_changed_at: string | null;
+}
+
+export interface TransitTables {
+  tables: TransitTable[];
+  flights_in_graph: number;
+  valid_tables: number;
 }
