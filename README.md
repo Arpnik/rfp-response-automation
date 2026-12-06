@@ -1,7 +1,12 @@
-# rfp-response-automation
-An AI-assisted app that helps an air-freight client's RFP Response Team turn a shipper's Request for Proposal into a priced, routed quote, with humans approving key decisions and a live view of what the AI agents are doing.
+# AirQuote
 
-See [Design.md](Design.md) for the full design (v0.6; section 20 lists the changes made while building).
+<img src="images/logo.webp" alt="AirQuote logo" width="96" />
+
+AirQuote (repository `rfp-response-automation`) is an AI-assisted app that helps an air-freight client's RFP Response Team turn a shipper's Request for Proposal into a priced, routed quote, with humans approving key decisions and a live view of what the AI agents are doing.
+
+See [Design.md](Design.md) for the full design (v0.8; section 20 lists the changes made while building).
+
+**License:** PolyForm Noncommercial 1.0.0. Commercial use is not permitted; for a commercial license, contact the owner, arpniksingh. See [LICENSE.md](LICENSE.md).
 
 ## Contents
 
@@ -18,13 +23,14 @@ See [Design.md](Design.md) for the full design (v0.6; section 20 lists the chang
 - [9. Tests, linting, and CI](#9-tests-linting-and-ci)
 - [10. Switching email provider](#10-switching-email-provider)
 - [11. Troubleshooting](#11-troubleshooting)
+- [License](#license)
 
 ## Architecture
 
 ```
           ┌─────────────────────── Browser: React UI (:5173) ───────────────────────┐
           │ Inbox · Imports · RFPs (checkpoint forms) · Shippers · Settings         │
-          │ Agent orchestration panel (docked on the right, live)                   │
+          │ RFP workflow graph · Agent orchestration panel (right, collapsible)     │
           └──────────────┬──────────────────────────────────────┬───────────────────┘
                    REST /api/*                          WebSocket /api/steps/ws
                          │                                      │
@@ -108,7 +114,7 @@ cp .env.example .env                      # then fill it in (next step)
 | `PRICING_EMAIL`, `PRICING_EMAIL_PASSWORD` | The pricing team. The app sends pricing requests to this address. Only the simulator uses the password, to reply as the pricing team. |
 | `DATABASE_URL` | `postgresql+psycopg://rfp:rfp@localhost:5432/rfp` (the Docker database) |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Optional, from Langfuse Cloud. Leave empty to trace to the local log file instead. |
-| `LANGFUSE_HOST` | `https://cloud.langfuse.com` (EU) or `https://us.cloud.langfuse.com` (US) |
+| `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | `https://cloud.langfuse.com` (EU) or `https://us.cloud.langfuse.com` (US). It must match the region your keys were created in. |
 | `LANGFUSE_PROJECT_ID` | Optional: lets the orchestration panel link each step to its trace |
 | `TRACE_LOG_DIR`, `TRACE_LOG_MAX_MB`, `TRACE_LOG_BACKUPS` | Optional: where the local trace log goes when Langfuse is off (default `logs/`), the size at which it rotates (default 10 MB), and how many rotated files to keep (default 5) |
 | `DEV_EMAIL_INJECTION` | `true` in development: lets the simulator inject inbound emails without a mailbox |
@@ -162,7 +168,9 @@ Without a key the app still runs, but every AI step goes to a person instead of 
 1. Sign up at <https://cloud.langfuse.com> and create a project.
 2. In **Project settings → API keys**, create a key pair.
 3. Copy the keys into `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`.
-4. Set `LANGFUSE_HOST` to your region.
+4. Set `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`, the name Langfuse's own snippet uses) to your project's region. EU keys only work on `cloud.langfuse.com`, US keys only on `us.cloud.langfuse.com`.
+
+On startup the backend checks the keys against that host. If the check fails (wrong keys, wrong region), the backend log and `GET /api/config` (`tracing_error`) give the reason. The app uses Langfuse SDK 5 (OpenTelemetry-based), which is required by Langfuse Cloud since its older ingestion API was retired.
 5. Optional: copy the project ID from the project URL (`…/project/<id>/…`) into `LANGFUSE_PROJECT_ID`, so the UI can link to traces.
 
 **Local trace log (when the Langfuse keys are empty).**
@@ -248,8 +256,17 @@ uv run python -m backend.app.manage reset-db         # delete ALL app data and r
    2. Reply to the quote as the shipper: from the mailbox that sent the RFP, or with `uv run python -m scripts.simulator run shipper/accept`.
 
    On acceptance, the proposal is stored and a kickoff invite (`.ics`) is drafted for approval.
-6. **Watch the agents.** The **Agent orchestration** panel on the right shows every step live: the source it used, its reasoning and evidence, and its confidence against the threshold. Click a lane to filter to it, or open the full page for more filters.
-7. **Check the Inbox.** It shows every email with its label and reasoning. Label and link the *Needs review* emails by hand there.
+6. **Follow the RFP's progress.** The **Workflow progress** card at the top of each RFP page shows the run as stages (each with a coloured header and a status tag): Intake → Shipper review → Requirements → Route planning → Route approval → Pricing → Quote & send → Shipper decision → Kickoff.
+   - Green is done, blue (pulsing) is running, amber **Needs you** is a blocker for a person, violet is waiting for an email reply, red is a failure, and grey means stopped or not reached.
+   - Loops show as counters, such as `↻ 2 follow-ups` on Pricing.
+   - Tick **Show full flowchart** for the branching graph of every node. It starts at the shipper's email, and the path the run took is drawn solid. Zoom and pan as needed.
+   - Click **Intake** (or the flowchart's first box) to read the shipper's original email.
+   - **Decisions so far**, near the bottom of the page, is a trail (o──o──o) of every decision made, ending in who decides next: you, the pricing team, the shipper, or the agent.
+   - Click any stage (or flowchart node) to open its drawer: summary and timings, the error and a **Retry** button if it failed, the checkpoint form if it is waiting on you, and that stage's agent steps with their reasoning.
+7. **Watch the agents.** The **Agent orchestration** panel on the right shows every step live: the source it used, its reasoning and evidence, and its confidence against the threshold. Click a lane to filter to it.
+   - **⌄** collapses it to a thin bar at the bottom: the latest step, `⚑N` threads waiting for a person, and how long ago. Click the bar to expand it again. The choice is remembered.
+   - **⤢** opens the full Orchestration page with more filters.
+8. **Check the Inbox.** It shows every email with its label and reasoning. Label and link the *Needs review* emails by hand there.
 
 Sending email needs the app mailbox (step 4). Without it, a run pauses with an error at its first outgoing email, and the UI warns you before you approve a step that sends email.
 
@@ -359,6 +376,13 @@ EMAIL_IMAP_PORT=993
 | Emails land in spam | Common for new accounts. Mark them **Not spam** in Yahoo Mail; the round-trip check reports it. |
 | Every AI step goes to a person | `ANTHROPIC_API_KEY` is missing or invalid; the status bar says `No ANTHROPIC_API_KEY`. |
 | Database errors such as `relation … does not exist` after pulling | `uv run python -m backend.app.manage reset-db` |
-| Status bar shows `Tracing: local log` | The Langfuse keys are empty or Langfuse couldn't start; the reason is in the backend log. Traces are in `logs/traces.log`, and nothing else is affected. |
+| No traces in Langfuse | The keys were refused (usually a region mismatch: keys made on `us.cloud.langfuse.com` need `LANGFUSE_HOST=https://us.cloud.langfuse.com`) or are empty. `GET /api/config` shows `tracing` and `tracing_error`, and the backend log says why. Traces then go to `logs/traces.log`; nothing else is affected. |
 | ESLint crashes in the commit hook | Node is older than 22: run `nvm install 22`. |
 | Simulator says `Can't reach the backend` | Start the backend first (section 6). |
+
+## License
+
+AirQuote is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md).
+
+- You may use, copy, and change it for noncommercial purposes: personal use, study, research, and use by charities, schools, and public bodies.
+- **Commercial use is not permitted.** For a commercial license, contact the owner, arpniksingh.

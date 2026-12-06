@@ -38,7 +38,7 @@ const NODES = [
 
 /** Full-page Agent Orchestration view with RFP, lane, node and status filters (design §13). */
 export function OrchestrationPage() {
-  const { setFocus, setOpen } = usePanel();
+  const { setFocus } = usePanel();
   const [params, setParams] = useSearchParams();
   const config = useQuery({ queryKey: ['config'], queryFn: api.config });
   const rfps = useQuery({ queryKey: ['rfps'], queryFn: () => api.rfps() });
@@ -49,9 +49,7 @@ export function OrchestrationPage() {
   const [laneInput, setLaneInput] = useState(lane);
 
   useEffect(() => {
-    setFocus(null);
-    setOpen(false); // this page is the panel, full size
-    return () => setOpen(true);
+    setFocus(null); // the docked panel hides itself on this page
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

@@ -1,6 +1,6 @@
 # Design Doc: RFP Response Automation
 
-**Status:** Draft v0.7 (implementation decisions folded in; see section 20)
+**Status:** Draft v0.8 (implementation decisions folded in; see section 20)
 **Owner:** Arpnik
 **Last updated:** 2026-12-05
 
@@ -390,14 +390,15 @@ The fixed services enum is: `FRAGILE_HANDLING`, `DANGEROUS_GOODS`, `HIGH_VALUE_S
 - Each LangGraph node is a span. Each LlamaIndex call is a generation, with model, prompt version, output, confidence, token counts, and latency.
 - Each email send, each poll, each file import, and each triage decision is a span, with the Message-ID, file name, and reference codes as metadata.
 - The routing engine's output for each lane is attached to the lane's span, so a developer can see why a route was chosen.
-- Langfuse runs on Langfuse Cloud (free tier). The host and keys are set in `.env`.
+- Langfuse runs on Langfuse Cloud (free tier). The host and keys are set in `.env`; the host is read from `LANGFUSE_HOST` or `LANGFUSE_BASE_URL` and must match the keys' region.
+- The client is Langfuse SDK 5 (OpenTelemetry-based). Each run is a root span from `start_as_current_observation`, with the session ID and trace name propagated to every child; spans and generations are child observations. Keys are checked once at startup (`auth_check`); a failure is reported in `/config` as `tracing_error` and the run falls back to the local log.
 - **Langfuse is optional.** With no keys, the app runs normally and writes the same traces, spans, and generations to a rolling local log, `TRACE_LOG_DIR/traces.log`.
   - Format: one JSON line per event, with `ts`, `kind` (trace, span, generation, trace_end), `trace_id`, `session_id` (the RFP reference), `name`, input, output, metadata, and for generations the model, parameters, and token usage.
   - Size: long fields are cut at 20,000 characters. The file rotates at `TRACE_LOG_MAX_MB` and keeps `TRACE_LOG_BACKUPS` old files.
   - Each `agent_step` still records its trace ID, so a step in the panel can be found in the file.
 - **Failures fall back too.** If the keys are set but Langfuse fails to start or to create a trace, that run is written to the local log. If the log folder can't be written, events go to the backend's own log.
 - **Tracing never raises.** No tracing failure reaches a node.
-- **Status:** `/config` reports `tracing` (`langfuse` or `local`) and the log path, and the UI status bar shows which one is in use.
+- **Status:** `/config` reports `tracing` (`langfuse` or `local`) and the log path (the UI status bar no longer shows it, since v0.8).
 
 Langfuse is for developers and cost tracking. The Agent Orchestration panel is for reviewers, and reads from `agent_step`.
 
@@ -790,6 +791,21 @@ Steps come from the `agent_step` table and are pushed over WebSocket.
 
 The panel is docked on the right of every page, focused on the RFP in view (or one lane, after clicking it), the inbox, or all activity. A full Orchestration page shows the same timeline with RFP, lane, node, and status filters.
 
+- **Expanded or collapsed:** expanded, it is the full timeline on the right. Collapsed, it is a thin bar at the bottom of the page with the latest step (node, status, reasoning), `⚑N` threads waiting for a person, and how long ago. The choice is kept in the browser. Both states link to the full page, where the docked panel is hidden.
+
+### 13.1 RFP workflow progress
+
+Each RFP page opens with a **Workflow progress** card that shows where the run is, in the style of a Step Functions execution graph.
+
+- **Pipeline (default):** nine stages left to right: Intake, Shipper review, Requirements, Route planning, Route approval (CP1), Pricing, Quote & send (CP2), Shipper decision, Kickoff. Each shows its status and a one-line summary (for example `2/5 routed, 3 infeasible` or `3/5 lanes priced`). Loops are counters: pricing follow-ups sent, and clarifications or answers sent to the shipper.
+- **Stage cards:** each stage has a header coloured by status and a white body with a status tag, the summary, and any loop counter. Clicking **Intake** shows the shipper's original email (the page no longer has a separate Original request card).
+- **Full flowchart (toggle):** starts at a "Shipper emailed an RFP" box (sender, time, subject), then every graph node with the graph's own edges and branch labels (`replan`, `followup`, `accept`, `reject`, …), drawn with React Flow on a white background (forced light, whatever the OS theme) with black arrows. The path the run took is solid; untaken branches are dashed; each node shows how many steps it recorded; every exit to the end is its own End marker.
+- **Statuses:** pending, running, waiting for a person (amber, "Needs you"), waiting for an email reply, done, error (red), stopped (the run ended here early, such as a blocked sender), and skipped.
+- **Blockers:** stages that need a person or have failed are also listed as buttons above the graph, below the status legend.
+- **Decisions so far:** a trail (o──o──o) of decided checkpoints in time order, with who decided and any note, ending in a "Next" marker for who acts next: you (pending checkpoint or a failed run), the pricing team, the shipper, the agent, or nobody once finished.
+- **Drawer:** clicking a stage or node opens a side drawer with the stage's summary and timings, the error with a **Retry** button, the pending checkpoint form, the stage's nodes, and its agent steps.
+- **Source of truth:** `GET /rfps/{rfp_ref}/progress` derives all of this from what is already stored: the RFP's `agent_step` rows, its pending checkpoints, `rfp.waiting_on`, and the LangGraph thread state (the next node, which is also the failed node after an error). The runner now records the failed node on its error step. The logic is a pure function, `ai_workflows/graphs/progress.py`, with its own tests. The card refreshes on every live step for the RFP.
+
 ## 14. API surface
 
 Request and response models are in `models/api/request/` and `models/api/response/`, one module per endpoint.
@@ -808,6 +824,7 @@ Request and response models are in `models/api/request/` and `models/api/respons
 | POST | `/rfps` | `IngestRfpRequest` | `RfpResponse` | Start an RFP run from an import |
 | GET | `/rfps` | none | `RfpListResponse` | RFPs in progress, by status |
 | GET | `/rfps/{rfp_ref}` | none | `RfpDetailResponse` | RFP with lanes, references, and status |
+| GET | `/rfps/{rfp_ref}/progress` | none | `RfpProgressResponse` | Stage pipeline and flowchart: each stage's status, blockers, errors, and the path taken (§13.1) |
 | GET | `/rfps/{rfp_ref}/lanes/{lane_ref}` | none | `LaneDetailResponse` | Lane detail with candidate routes |
 | POST | `/rfps/{rfp_ref}/checkpoints/{checkpoint_id}/decision` | `CheckpointDecisionRequest` | `CheckpointResponse` | Approve, edit, or reject; resumes the graph |
 | GET | `/rfps/{rfp_ref}/proposal` | none | `ProposalResponse` | Proposal with sent time, last reply time, days waiting, and decision |
@@ -955,6 +972,18 @@ All assumptions are listed here. Items marked **(open)** need an answer from the
 | A31 | Lane references | Created at ingest, so every lane has its reference from the start; registered as pricing references after Checkpoint 1. | Decided for this build |
 
 ## 20. Change log
+
+**v0.8 (2026-12-05): AirQuote, workflow graph, collapsible panel, Langfuse SDK 5.**
+
+- **Name and license:** the app is called AirQuote, with its logo as the browser tab icon and in the sidebar. It is licensed under PolyForm Noncommercial 1.0.0; commercial use needs a license from the owner (`LICENSE.md`).
+- **Workflow progress (§13.1):** a stage pipeline on each RFP page, with a full flowchart toggle and a details drawer per stage; new endpoint `GET /rfps/{rfp_ref}/progress`.
+- **Orchestration panel (§13):** collapses to a summary bar at the bottom; the full page stays.
+- **Status bar:** shows only what needs attention: items waiting on a person, the email poller, and the transit table. The model, tracing, and threshold badges are gone (a missing Anthropic key is still flagged).
+- **Resilience:** the LangGraph checkpoint pool checks connections before use, so a database restart no longer leaves the API failing.
+- **Langfuse (§7.3, A24):** two fixes for traces not arriving.
+  - `LANGFUSE_BASE_URL` is accepted as well as `LANGFUSE_HOST`. Before, a `.env` using `LANGFUSE_BASE_URL` fell back to the EU host and US keys were refused.
+  - Upgraded to Langfuse SDK 5 (OpenTelemetry). SDK 2 sent to an ingestion API that Langfuse Cloud has retired.
+  - Keys are checked at startup, and a refusal is shown in the status bar instead of failing silently.
 
 **v0.7 (2026-12-05): Yahoo Mail and provider-neutral email.**
 

@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +46,11 @@ class EnvSettings(BaseSettings):
     storage_dir: Path = REPO_ROOT / "storage"
 
     # Langfuse (Cloud)
-    langfuse_host: str = "https://cloud.langfuse.com"
+    # LANGFUSE_HOST, or LANGFUSE_BASE_URL (the name newer Langfuse docs use). Must match the project's region.
+    langfuse_host: str = Field(
+        default="https://cloud.langfuse.com",
+        validation_alias=AliasChoices("LANGFUSE_HOST", "LANGFUSE_BASE_URL", "langfuse_host"),
+    )
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_project_id: str = ""  # optional: lets the UI link each step straight to its trace

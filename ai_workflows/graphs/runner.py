@@ -33,7 +33,11 @@ def postgres_checkpointer(url: str) -> BaseCheckpointSaver:
 
     conninfo = url.replace("postgresql+psycopg://", "postgresql://")
     pool = ConnectionPool(
-        conninfo, max_size=10, kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}, open=True
+        conninfo,
+        max_size=10,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        check=ConnectionPool.check_connection,  # drop connections the database closed (e.g. after a restart)
+        open=True,
     )
     saver = PostgresSaver(pool)  # type: ignore[arg-type]  # rows are dicts via row_factory
     saver.setup()
@@ -62,6 +66,11 @@ class WorkflowRunner:
                 self.graph.invoke(payload, self._config(rfp_ref))
             except Exception as e:
                 log.exception("graph run failed for %s", rfp_ref)
+                failed_at: list[str] = []
+                try:  # LangGraph keeps the failing node as "next", so a retry resumes there
+                    failed_at = list(self.graph.get_state(self._config(rfp_ref)).next)
+                except Exception:
+                    failed_at = []
                 with session_scope() as s:
                     rfp = s.exec(select(Rfp).where(Rfp.rfp_ref == rfp_ref)).first()
                     if rfp:
@@ -75,6 +84,7 @@ class WorkflowRunner:
                     thread_ref=rfp_ref,
                     reasoning=f"The run paused on an error and the reviewer is alerted: "
                     f"{type(e).__name__}: {e}. Use 'Retry' after fixing the cause.",
+                    output={"failed_node": failed_at[0] if failed_at else None, "error": f"{type(e).__name__}: {e}"},
                 )
             return self.status(rfp_ref)
 

@@ -10,7 +10,7 @@ import json
 import logging
 import time
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import UTC, datetime
 from functools import lru_cache
 from logging.handlers import RotatingFileHandler
@@ -37,16 +37,39 @@ def get_langfuse():
     try:
         from langfuse import Langfuse
 
-        return Langfuse(public_key=s.langfuse_public_key, secret_key=s.langfuse_secret_key, host=s.langfuse_host)
+        client = Langfuse(public_key=s.langfuse_public_key, secret_key=s.langfuse_secret_key, host=s.langfuse_host)
+        # The SDK sends in the background and only logs failures, so check the keys and host once up front:
+        # a wrong region or key would otherwise drop every trace silently.
+        client.auth_check()
+        log.info("Langfuse connected at %s", s.langfuse_host)
+        _status["error"] = None
+        return client
     except Exception as e:  # tracing must never break the app
-        log.warning("Langfuse unavailable (%s); traces go to %s", e, trace_log_path())
+        reason = _short(e)
+        _status["error"] = f"Langfuse at {s.langfuse_host} refused the keys or couldn't be reached: {reason}"
+        log.warning("%s; traces go to %s", _status["error"], trace_log_path())
         return None
+
+
+_status: dict[str, str | None] = {"error": None}
+
+
+def _short(e: Exception) -> str:
+    text = str(e).splitlines()[0] if str(e) else type(e).__name__
+    return text[:200]
+
+
+def tracing_error() -> str | None:
+    """Why Langfuse is not in use although keys are set (shown in the UI), or None."""
+    get_langfuse()
+    return _status["error"]
 
 
 def reset_tracing() -> None:
     """Forget the cached Langfuse client and log file (after settings change, e.g. in tests)."""
     get_langfuse.cache_clear()
     _local_logger.cache_clear()
+    _status["error"] = None
 
 
 def tracing_mode() -> str:
@@ -144,28 +167,91 @@ class LocalTrace:
         self._write("trace_end", self.name, duration_ms=round((time.monotonic() - self._started) * 1000))
 
 
+_LEVELS = {"DEBUG", "DEFAULT", "WARNING", "ERROR"}
+
+
+class LangfuseRun:
+    """One run traced in Langfuse (SDK 5, OpenTelemetry): a root span with child observations."""
+
+    def __init__(self, root: Any):
+        self.root = root
+        self.id: str = root.trace_id
+
+    def span(self, *, name: str, input: Any = None, output: Any = None, metadata=None, level: str = "DEFAULT"):
+        return self.root.start_observation(
+            name=name,
+            as_type="span",
+            input=input,
+            output=output,
+            metadata=metadata,
+            level=level if level in _LEVELS else None,
+        )
+
+    def generation(self, *, name: str, model: str, model_parameters, input, output, usage=None, metadata=None):
+        return self.root.start_observation(
+            name=name,
+            as_type="generation",
+            model=model,
+            model_parameters=model_parameters,
+            input=input,
+            output=output,
+            usage_details=usage,
+            metadata=metadata,
+        )
+
+
+def _ascii(value: str | None) -> str | None:
+    # Langfuse requires US-ASCII session IDs of at most 200 characters.
+    return value.encode("ascii", "ignore").decode()[:200] if value else None
+
+
 @contextmanager
 def trace_run(name: str, session_id: str | None, metadata: dict[str, Any] | None = None):
-    """One trace per graph run or inbox poll; session_id groups every run of one RFP."""
+    """One trace per graph run or inbox poll; session_id (the RFP reference) groups every run of one RFP."""
     lf = get_langfuse()
     trace: Any = None
+    stack = ExitStack()
     if lf is not None:
         try:
-            trace = lf.trace(id=str(uuid.uuid4()), name=name, session_id=session_id, metadata=metadata or {})
+            from langfuse import propagate_attributes
+
+            root = stack.enter_context(
+                lf.start_as_current_observation(name=name, as_type="span", metadata=metadata or {})
+            )
+            stack.enter_context(propagate_attributes(session_id=_ascii(session_id), trace_name=name))
+            trace = LangfuseRun(root)
         except Exception as e:
+            with suppress(Exception):
+                stack.close()
+            stack = ExitStack()
             log.warning("Langfuse trace failed (%s); this run is traced to %s", e, trace_log_path())
+            trace = None
     if trace is None:
         trace = LocalTrace(name, session_id, metadata)
     token = _current_trace.set(trace)
     try:
         yield trace
+    except BaseException as e:
+        if isinstance(trace, LangfuseRun):
+            with suppress(Exception):
+                trace.root.update(level="ERROR", status_message=f"{type(e).__name__}: {e}"[:500])
+        raise
     finally:
         _current_trace.reset(token)
         if isinstance(trace, LocalTrace):
             trace.end()
-        elif lf is not None:
+        else:
             with suppress(Exception):
-                lf.flush()
+                stack.close()  # ends the root span; the SDK exports in the background
+
+
+def shutdown_tracing() -> None:
+    """Send anything still buffered to Langfuse (call on app shutdown)."""
+    if get_langfuse.cache_info().currsize:
+        lf = get_langfuse()
+        if lf is not None:
+            with suppress(Exception):
+                lf.shutdown()
 
 
 def current_trace_id() -> str | None:
@@ -182,7 +268,7 @@ def emit_span(
     try:
         t.span(name=name, input=input, output=output, metadata=metadata or {}, level=level).end()
     except Exception as e:
-        log.debug("Langfuse span failed: %s", e)
+        log.debug("Trace span failed: %s", e)
 
 
 def emit_generation(
@@ -209,4 +295,4 @@ def emit_generation(
             metadata=metadata or {},
         ).end()
     except Exception as e:
-        log.debug("Langfuse generation failed: %s", e)
+        log.debug("Trace generation failed: %s", e)

@@ -1,34 +1,42 @@
 import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { api } from '../api/client';
+import type { AgentStep } from '../api/types';
+import { humanize, needsHuman, relativeTime } from '../lib/format';
 import { usePanel } from '../lib/panel';
+import { useSteps, type StepFilter } from '../lib/useSteps';
 import { Timeline } from './Timeline';
 import { Button } from './ui';
 
-/** Docked on the right of every page: steps for the RFP being viewed, the inbox, or everything. */
-export function OrchestrationPanel() {
-  const { rfpRef, laneRef, setFocus, open, setOpen } = usePanel();
+function useScope() {
+  const { rfpRef, laneRef } = usePanel();
   const { pathname } = useLocation();
-  const config = useQuery({ queryKey: ['config'], queryFn: api.config });
-
-  if (!open) {
-    return (
-      <button
-        onClick={() => setOpen(true)}
-        className="fixed right-0 top-1/2 z-20 -translate-y-1/2 rounded-l-md bg-slate-800 px-1.5 py-3 text-xs font-medium text-white [writing-mode:vertical-rl]"
-      >
-        Agent orchestration
-      </button>
-    );
-  }
-
   const onInbox = pathname.startsWith('/inbox');
-  const filter = rfpRef
+  const filter: StepFilter = rfpRef
     ? { thread_ref: rfpRef, lane_ref: laneRef ?? undefined }
     : onInbox
       ? { thread_ref: 'inbox' }
       : {};
   const scope = rfpRef ? (laneRef ? `${rfpRef} · ${laneRef}` : rfpRef) : onInbox ? 'Inbox' : 'All activity';
+  return { filter, scope };
+}
+
+/**
+ * Agent orchestration: docked on the right when expanded (the full step timeline), or a thin bar at the
+ * bottom when collapsed (what the agent is doing now). The full-page view stays at /orchestration.
+ */
+export function OrchestrationPanel() {
+  const { expanded } = usePanel();
+  const { pathname } = useLocation();
+  if (pathname.startsWith('/orchestration')) return null; // the full page already shows it
+  return expanded ? <ExpandedPanel /> : <CollapsedBar />;
+}
+
+function ExpandedPanel() {
+  const { rfpRef, laneRef, setFocus, setExpanded } = usePanel();
+  const { filter, scope } = useScope();
+  const config = useQuery({ queryKey: ['config'], queryFn: api.config });
 
   return (
     <aside className="sticky top-0 flex h-screen w-[380px] shrink-0 flex-col border-l border-slate-200 bg-slate-50">
@@ -45,11 +53,15 @@ export function OrchestrationPanel() {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <Link to="/orchestration" className="text-xs text-blue-600 hover:underline">
-            Full page
+          <Link
+            to="/orchestration"
+            className="rounded px-1.5 py-1 text-sm text-slate-600 hover:bg-slate-100"
+            title="Full page view"
+          >
+            ⤢
           </Link>
-          <Button variant="ghost" onClick={() => setOpen(false)} title="Hide panel">
-            ✕
+          <Button variant="ghost" onClick={() => setExpanded(false)} title="Collapse to a summary bar">
+            ⌄
           </Button>
         </div>
       </header>
@@ -68,6 +80,85 @@ export function OrchestrationPanel() {
         />
       </div>
     </aside>
+  );
+}
+
+const DOT: Record<AgentStep['status'], string> = {
+  running: 'bg-blue-500 animate-pulse',
+  waiting_for_human: 'bg-amber-500',
+  waiting_for_reply: 'bg-violet-500',
+  done: 'bg-emerald-500',
+  error: 'bg-red-500',
+};
+const STATUS_TEXT: Record<AgentStep['status'], string> = {
+  running: 'working',
+  waiting_for_human: 'waiting for a person',
+  waiting_for_reply: 'waiting for an email reply',
+  done: 'done',
+  error: 'failed',
+};
+
+/** Collapsed: one line with the latest step, how many threads need a person, and how long ago. */
+function CollapsedBar() {
+  const { setExpanded } = usePanel();
+  const { filter, scope } = useScope();
+  const { items } = useSteps(filter, 100);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((x) => x + 1), 5000); // keep "12s ago" fresh
+    return () => clearInterval(t);
+  }, []);
+
+  const last = items[items.length - 1];
+  // Threads whose latest step needs a person (a checkpoint or an error).
+  const latest = new Map<string, AgentStep>();
+  for (const s of items) latest.set(s.thread_ref ?? '', s);
+  const flagged = [...latest.values()].filter(needsHuman).length;
+
+  return (
+    <div className="fixed bottom-0 left-48 right-0 z-30 flex h-9 items-center gap-2 border-t border-slate-300 bg-slate-800 px-3 text-xs text-slate-100 shadow-[0_-2px_8px_rgba(0,0,0,0.15)]">
+      <button
+        onClick={() => setExpanded(true)}
+        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        title="Expand"
+      >
+        <span className={`h-2 w-2 shrink-0 rounded-full ${last ? DOT[last.status] : 'bg-slate-500'}`} />
+        <span className="shrink-0 font-semibold">Agent</span>
+        <span className="shrink-0 text-slate-400">({scope})</span>
+        {last ? (
+          <span className="min-w-0 truncate">
+            <b className="font-medium">{humanize(last.node)}</b>
+            <span className="text-slate-300"> · {STATUS_TEXT[last.status]}</span>
+            <span className="text-slate-400"> · {last.reasoning}</span>
+          </span>
+        ) : (
+          <span className="text-slate-400">No agent steps yet</span>
+        )}
+      </button>
+      {flagged > 0 && (
+        <span
+          className="shrink-0 rounded bg-amber-500 px-1.5 font-semibold text-slate-900"
+          title="Threads waiting for a person"
+        >
+          ⚑{flagged}
+        </span>
+      )}
+      {last && <span className="shrink-0 text-slate-400">{relativeTime(last.created_at)}</span>}
+      <button
+        onClick={() => setExpanded(true)}
+        className="shrink-0 rounded px-1.5 py-0.5 hover:bg-slate-700"
+        title="Expand panel"
+      >
+        ⌃ expand
+      </button>
+      <Link
+        to="/orchestration"
+        className="shrink-0 rounded px-1.5 py-0.5 hover:bg-slate-700"
+        title="Full page view"
+      >
+        ⤢
+      </Link>
+    </div>
   );
 }
 

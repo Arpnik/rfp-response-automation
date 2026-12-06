@@ -12,6 +12,7 @@ from ai_workflows.tools.references.codes import new_rfp_ref
 from backend.app.persistence.session import get_session
 from backend.app.services import runtime
 from backend.app.services.checkpoints import decide_checkpoint
+from backend.app.services.progress import rfp_progress
 from backend.app.services.views import (
     checkpoint_view,
     lane_detail,
@@ -32,6 +33,7 @@ from models.api.response.proposal import ProposalResponse
 from models.api.response.rfp import RfpResponse
 from models.api.response.rfp_detail import RfpDetailResponse
 from models.api.response.rfp_list import RfpListResponse
+from models.api.response.rfp_progress import RfpProgressResponse
 from models.api.response.shipper_decision import ShipperDecisionResponse
 from models.db.tables import AgentStepRow, Checkpoint, ImportJob, KickoffMeeting, Lane, Rfp
 from models.domain.enums import Actor, CheckpointStatus, CheckpointType, ImportDataset, ImportStatus, RfpStatus
@@ -107,6 +109,12 @@ def get_rfp(rfp_ref: str, s: Session = Depends(get_session)) -> RfpDetailRespons
         import_job_id=rfp.import_job_id,
         graph=runtime.runner().status(rfp.rfp_ref),
     )
+
+
+@router.get("/{rfp_ref}/progress", response_model=RfpProgressResponse)
+def get_progress(rfp_ref: str, s: Session = Depends(get_session)) -> RfpProgressResponse:
+    """Stage pipeline and flowchart for one RFP: each stage's status, blockers, errors, and the path taken."""
+    return rfp_progress(s, _rfp(s, rfp_ref))
 
 
 @router.get("/{rfp_ref}/lanes/{lane_ref}", response_model=LaneDetailResponse)

@@ -46,6 +46,7 @@ export interface AppConfig {
   langfuse_host: string | null;
   langfuse_trace_url: string | null;
   tracing: 'langfuse' | 'local';
+  tracing_error: string | null;
   trace_log: string | null;
   dev_email_injection: boolean;
   flights_loaded: number;
@@ -318,3 +319,49 @@ export type WsEvent =
       type: 'inbox_change';
       change: { email_message_id: number; message_id: string; label: string | null; change: string };
     };
+
+export type ProgressStatus =
+  'pending' | 'running' | 'waiting_human' | 'waiting_reply' | 'done' | 'error' | 'stopped' | 'skipped';
+
+export interface ProgressStage {
+  key: string;
+  label: string;
+  status: ProgressStatus;
+  summary: string | null;
+  blocker: string | null;
+  error: string | null;
+  started_at: string | null;
+  updated_at: string | null;
+  step_count: number;
+  loops: number;
+  nodes: string[];
+  checkpoint_ids: number[];
+}
+
+export interface ProgressNode {
+  id: string;
+  label: string;
+  stage: string;
+  status: ProgressStatus;
+  visits: number;
+  last_at: string | null;
+  kind: 'task' | 'checkpoint' | 'wait' | 'end';
+}
+
+export interface ProgressEdge {
+  source: string;
+  target: string;
+  label: string | null;
+  taken: boolean;
+}
+
+export interface RfpProgress {
+  rfp_ref: string;
+  current_stage: string | null;
+  current_node: string | null;
+  finished: boolean;
+  outcome: string | null;
+  stages: ProgressStage[];
+  nodes: ProgressNode[];
+  edges: ProgressEdge[];
+}

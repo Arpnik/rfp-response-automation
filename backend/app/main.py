@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai_workflows.observability import events
-from ai_workflows.observability.langfuse_client import get_langfuse
+from ai_workflows.observability.langfuse_client import get_langfuse, shutdown_tracing
 from ai_workflows.persistence.db import init_db
 from backend.app.poller import poller
 from backend.app.realtime.hub import hub
@@ -28,11 +28,12 @@ async def lifespan(app: FastAPI):
     poller.start()
     yield
     poller.stop()
+    shutdown_tracing()
     events.unsubscribe(hub.publish)
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="RFP Response Automation", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="AirQuote API", version="0.1.0", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     for r in (
         imports.router,

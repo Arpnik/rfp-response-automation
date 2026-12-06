@@ -1,35 +1,43 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
 
-/** What the docked Orchestration panel is focused on: the RFP being viewed and, optionally, one lane. */
+/**
+ * The Orchestration panel: what it is focused on (the RFP being viewed and, optionally, one lane), and
+ * whether it is expanded on the right or collapsed to a summary bar at the bottom (remembered).
+ */
 interface PanelState {
   rfpRef: string | null;
   laneRef: string | null;
   setFocus: (rfpRef: string | null, laneRef?: string | null) => void;
-  open: boolean;
-  setOpen: (v: boolean) => void;
+  expanded: boolean;
+  setExpanded: (v: boolean) => void;
 }
+
+const KEY = 'rfp.panel';
 
 const Ctx = createContext<PanelState>({
   rfpRef: null,
   laneRef: null,
   setFocus: () => {},
-  open: true,
-  setOpen: () => {},
+  expanded: true,
+  setExpanded: () => {},
 });
 
 export function PanelProvider({ children }: { children: ReactNode }) {
   const [rfpRef, setRfp] = useState<string | null>(null);
   const [laneRef, setLane] = useState<string | null>(null);
-  const [open, setOpenState] = useState(() => localStorage.getItem('rfp.panel') !== 'closed');
+  // 'closed' was the old value for the hidden panel; treat it as collapsed.
+  const [expanded, setExpandedState] = useState(
+    () => !['collapsed', 'closed'].includes(localStorage.getItem(KEY) ?? ''),
+  );
   const setFocus = (r: string | null, l: string | null = null) => {
     setRfp(r);
     setLane(l);
   };
-  const setOpen = (v: boolean) => {
-    setOpenState(v);
-    localStorage.setItem('rfp.panel', v ? 'open' : 'closed');
+  const setExpanded = (v: boolean) => {
+    setExpandedState(v);
+    localStorage.setItem(KEY, v ? 'expanded' : 'collapsed');
   };
-  return <Ctx.Provider value={{ rfpRef, laneRef, setFocus, open, setOpen }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ rfpRef, laneRef, setFocus, expanded, setExpanded }}>{children}</Ctx.Provider>;
 }
 
 // eslint-disable-next-line react-refresh/only-export-components

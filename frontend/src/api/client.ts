@@ -10,6 +10,7 @@ import type {
   Proposal,
   Rfp,
   RfpDetail,
+  RfpProgress,
   RoutingSettings,
   Shipper,
 } from './types';
@@ -86,6 +87,7 @@ export const api = {
     subject?: string;
   }) => request<Rfp>('/rfps', json('POST', body)),
   rfp: (ref: string) => request<RfpDetail>(`/rfps/${ref}`),
+  progress: (ref: string) => request<RfpProgress>(`/rfps/${ref}/progress`),
   lane: (ref: string, laneRef: string) => request<LaneDetail>(`/rfps/${ref}/lanes/${laneRef}`),
   decide: (
     ref: string,

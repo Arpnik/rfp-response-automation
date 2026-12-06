@@ -65,6 +65,16 @@ def decide(client, ref, cp, decision, status="approved"):
     assert r.status_code == 200, r.text
 
 
+def progress(client, ref):
+    r = client.get(f"/rfps/{ref}/progress")
+    assert r.status_code == 200
+    return r.json()
+
+
+def stage(pg, key):
+    return next(s for s in pg["stages"] if s["key"] == key)
+
+
 def test_simulated_rfp_to_acceptance(client, run):
     client.post(
         "/imports",
@@ -73,6 +83,10 @@ def test_simulated_rfp_to_acceptance(client, run):
     )
     run("shipper/new_rfp")
     ref = client.get("/rfps").json()["items"][0]["rfp_ref"]
+    pg = progress(client, ref)
+    assert pg["current_stage"] == "shipper" and stage(pg, "shipper")["status"] == "waiting_human"
+    assert stage(pg, "shipper")["checkpoint_ids"] and stage(pg, "intake")["status"] == "done"
+    assert stage(pg, "pricing")["status"] == "pending"
     client.post(f"/rfps/{ref}/shipper/decision", json={"action": "approve", "reviewer": "alex"})
     cps = pending(client, ref)
     if cps[0]["type"] == "lane_override":
@@ -89,6 +103,10 @@ def test_simulated_rfp_to_acceptance(client, run):
     run("pricing/missing_lane", ref)
     pricing = client.get(f"/rfps/{ref}").json()["pricing"]
     assert len(pricing["missing"]) == 1 and pricing["priced"] >= 1
+    pg = progress(client, ref)
+    assert pg["current_stage"] == "pricing" and stage(pg, "pricing")["status"] == "waiting_reply"
+    assert "lanes priced" in stage(pg, "pricing")["summary"]
+    assert stage(pg, "route_approval")["status"] == "done"
     run("pricing/with_reference", ref)
     cps = pending(client, ref)
     assert cps[0]["type"] == "quote_approval"
@@ -102,6 +120,18 @@ def test_simulated_rfp_to_acceptance(client, run):
     run("shipper/accept", ref)
     assert client.get(f"/rfps/{ref}/proposal").json()["status"] == "accepted"
     assert pending(client, ref)[0]["type"] == "kickoff_approval"
+    pg = progress(client, ref)
+    assert pg["current_stage"] == "kickoff" and stage(pg, "kickoff")["status"] == "waiting_human"
+    assert all(stage(pg, k)["status"] == "done" for k in ("intake", "shipper", "pricing", "quote", "shipper_reply"))
+    taken = {(e["source"], e["target"]) for e in pg["edges"] if e["taken"]}
+    assert ("classify_shipper_reply", "kickoff_and_persist") in taken
+    assert ("classify_shipper_reply", "record_rejection") not in taken
+    assert {n["id"] for n in pg["nodes"]} >= {"ingest", "kickoff_approval"} and len(pg["nodes"]) == 23
+
+    decide(client, ref, pending(client, ref)[0], {"action": "approve"})
+    pg = progress(client, ref)
+    assert pg["finished"] and pg["outcome"] == "accepted" and pg["current_stage"] is None
+    assert stage(pg, "kickoff")["status"] == "done"
 
 
 def test_simulated_inbox_scenarios(client, run):

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, col, select
 
 from ai_workflows.integrations.email.config import EmailConfigError, mail_server
-from ai_workflows.observability.langfuse_client import trace_log_path, tracing_mode
+from ai_workflows.observability.langfuse_client import trace_log_path, tracing_error, tracing_mode
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.repo import aware, get_setting, routing_settings, set_setting
 from backend.app.persistence.session import get_session
@@ -114,6 +114,7 @@ def config(s: Session = Depends(get_session)) -> dict:
             else None
         ),
         "tracing": tracing_mode(),
+        "tracing_error": tracing_error(),
         "trace_log": None if tracing_mode() == "langfuse" else _repo_relative(trace_log_path()),
         "dev_email_injection": st.dev_email_injection,
         "flights_loaded": len(s.exec(select(Flight.id).where(Flight.active == True)).all()),

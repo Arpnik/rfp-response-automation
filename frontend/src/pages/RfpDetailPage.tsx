@@ -17,6 +17,8 @@ import {
   Loading,
   StatusBadge,
 } from '../components/ui';
+import { DecisionTrail } from '../components/DecisionTrail';
+import { RfpProgressCard } from '../components/progress/RfpProgressCard';
 import { WaitingOn } from '../components/WaitingOn';
 import { formatTime, humanize, money, serviceLabel, toLocalInput } from '../lib/format';
 import { usePanel } from '../lib/panel';
@@ -35,11 +37,11 @@ export function RfpDetailPage() {
   if (!q.data) return <ErrorBox error={q.error} />;
   const d = q.data;
   const pending = d.checkpoints.filter((c) => c.status === 'pending');
-  const decided = d.checkpoints.filter((c) => c.status !== 'pending');
 
   return (
     <div className="space-y-4">
       <Header d={d} />
+      <RfpProgressCard detail={d} />
       {d.rfp.waiting_on === 'error' && <RetryBanner rfpRef={rfpRef} />}
       {pending.map((cp) => (
         <CheckpointPanel key={cp.id} cp={cp} importJobId={d.import_job_id} />
@@ -54,27 +56,7 @@ export function RfpDetailPage() {
       )}
       <LanesCard d={d} selected={laneRef} />
       {d.proposal && <ProposalCard rfpRef={rfpRef} p={d.proposal} />}
-      {decided.length > 0 && (
-        <Card title="Decisions so far">
-          <ul className="space-y-1.5 text-sm">
-            {decided.map((c) => (
-              <li key={c.id} className="flex flex-wrap items-center gap-2">
-                <StatusBadge status={c.status} />
-                <span className="font-medium">{humanize(c.type)}</span>
-                <span className="text-xs text-slate-500">
-                  by {c.decided_by} · {formatTime(c.decided_at)}
-                </span>
-                {c.notes && <span className="text-xs italic text-slate-600">“{c.notes}”</span>}
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
-      <Card title="Original request">
-        <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-sans text-sm text-slate-700">
-          {d.raw_text || '—'}
-        </pre>
-      </Card>
+      <DecisionTrail d={d} />
     </div>
   );
 }

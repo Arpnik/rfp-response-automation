@@ -13,7 +13,7 @@ from models.config.settings import EnvSettings, get_settings
 
 # Provider-neutral constants.
 INBOX_FOLDER = "INBOX"
-FETCH_WINDOW_DAYS = 7  # how far back each poll looks; duplicates are dropped by Message-ID
+FETCH_WINDOW_DAYS = 2  # how far back each poll looks; duplicates are dropped by Message-ID
 SEND_RETRIES = 3
 SEND_BACKOFF_SECONDS = 2.0
 REFERENCE_HEADER = "X-RFP-Ref"

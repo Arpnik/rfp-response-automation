@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet } from 'react-router-dom';
 import { api } from '../api/client';
 import { useReviewer } from '../lib/reviewer';
+import { usePanel } from '../lib/panel';
 import { OrchestrationPanel } from './OrchestrationPanel';
 import { Badge } from './ui';
 
@@ -20,13 +21,21 @@ export function Layout() {
   const needsReview = inbox.data?.counts.needs_review ?? 0;
   const waiting = rfps.data?.items.reduce((n, r) => n + r.pending_checkpoints, 0) ?? 0;
   const errored = rfps.data?.items.filter((r) => r.waiting_on === 'error').length ?? 0;
+  const { expanded } = usePanel();
 
   return (
     <div className="flex min-h-screen">
       <nav className="sticky top-0 flex h-screen w-48 shrink-0 flex-col border-r border-slate-200 bg-slate-900 text-slate-300">
-        <div className="px-4 py-4">
-          <div className="text-sm font-bold text-white">RFP Response</div>
-          <div className="text-[11px] text-slate-400">Air freight automation</div>
+        <div className="flex items-center gap-2.5 px-4 py-4">
+          <img
+            src="/logo.webp"
+            alt=""
+            className="h-9 w-9 shrink-0 rounded-md bg-white object-contain p-0.5"
+          />
+          <div>
+            <div className="text-base leading-tight font-bold text-white">AirQuote</div>
+            <div className="text-[11px] text-slate-400">Air-freight RFP responses</div>
+          </div>
         </div>
         <div className="flex-1 space-y-0.5 px-2">
           {NAV.map((n) => (
@@ -49,7 +58,7 @@ export function Layout() {
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
         <StatusBar needsReview={needsReview} waiting={waiting} errored={errored} />
-        <main className="min-w-0 flex-1 p-5">
+        <main className={`min-w-0 flex-1 p-5 ${expanded ? '' : 'pb-14'}`}>
           <Outlet />
         </main>
       </div>
@@ -111,9 +120,7 @@ function StatusBar({
       <span className="flex-1" />
       {c && (
         <>
-          <Badge tone={c.llm_configured ? 'green' : 'red'} title={`effort ${c.effort}`}>
-            {c.llm_configured ? c.model : 'No ANTHROPIC_API_KEY'}
-          </Badge>
+          {!c.llm_configured && <Badge tone="red">No ANTHROPIC_API_KEY</Badge>}
           <Badge
             tone={health.data?.poller === 'running' ? 'green' : c.email_configured ? 'red' : 'slate'}
             title={[c.email_provider, health.data?.poller_error ?? health.data?.poller]
@@ -125,17 +132,6 @@ function StatusBar({
           <Badge tone={c.flights_loaded ? 'green' : 'amber'}>
             {c.flights_loaded ? `${c.flights_loaded} flights` : 'No transit table'}
           </Badge>
-          <Badge
-            tone={c.tracing === 'langfuse' ? 'green' : 'slate'}
-            title={
-              c.tracing === 'langfuse'
-                ? (c.langfuse_host ?? '')
-                : `Langfuse keys not set; traces go to ${c.trace_log}`
-            }
-          >
-            Tracing: {c.tracing === 'langfuse' ? 'Langfuse' : 'local log'}
-          </Badge>
-          <Badge>threshold {c.threshold.toFixed(2)}</Badge>
         </>
       )}
     </div>

@@ -64,10 +64,13 @@ def test_unwritable_log_dir_does_not_break_the_app(tmp_path, monkeypatch):
 
 def test_langfuse_failure_falls_back_to_local_log(tmp_path, monkeypatch):
     class Broken:
-        def trace(self, **_):
+        def auth_check(self):
+            return True
+
+        def start_as_current_observation(self, **_):
             raise RuntimeError("network down")
 
-        def flush(self):
+        def shutdown(self):
             pass
 
     monkeypatch.setattr("langfuse.Langfuse", lambda **_: Broken())
@@ -80,3 +83,22 @@ def test_langfuse_failure_falls_back_to_local_log(tmp_path, monkeypatch):
         lf.emit_span("step")
     assert isinstance(trace, lf.LocalTrace)
     assert [r["kind"] for r in _lines(tmp_path / "logs" / "traces.log")] == ["trace", "span", "trace_end"]
+
+
+def test_wrong_keys_or_region_fall_back_with_a_reason(tmp_path, monkeypatch):
+    class Refused:
+        def __init__(self, **_):
+            pass
+
+        def auth_check(self):
+            raise RuntimeError("401 Invalid credentials. Confirm that you've configured the correct host.")
+
+    monkeypatch.setattr("langfuse.Langfuse", Refused)
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://us.cloud.langfuse.com")
+    get_settings.cache_clear()
+    lf.reset_tracing()
+    assert get_settings().langfuse_host == "https://us.cloud.langfuse.com"  # LANGFUSE_BASE_URL is accepted
+    assert lf.tracing_mode() == "local"
+    assert "us.cloud.langfuse.com" in (lf.tracing_error() or "") and "401" in (lf.tracing_error() or "")
