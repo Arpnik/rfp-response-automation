@@ -47,12 +47,19 @@ export function StageDrawer({
   const stageNodes = progress.nodes.filter((n) => n.stage === stage.key);
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/20" onClick={onClose}>
+    <div className="fixed inset-0 z-40 flex justify-end">
+      {/* The backdrop is its own button, so clicking outside the drawer closes it (Esc does too). */}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Close details"
+        onClick={onClose}
+        className="absolute inset-0 cursor-default bg-slate-900/20"
+      />
       <aside
         role="dialog"
         aria-label={`${stage.label} details`}
-        onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-[520px] max-w-full flex-col overflow-hidden bg-white shadow-2xl"
+        className="relative flex h-full w-[520px] max-w-full flex-col overflow-hidden bg-white shadow-2xl"
       >
         <header
           className={`flex items-start justify-between gap-2 border-b-4 px-4 py-3 ${look.box.replace(/ring-\S+|animate-pulse/g, '')}`}

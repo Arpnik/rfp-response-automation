@@ -21,7 +21,8 @@ export function ReviewerProvider({ children }: { children: ReactNode }) {
   const setReviewer = (v: string) => {
     const name = cleanName(v);
     setState(name);
-    if (name.trim()) localStorage.setItem(REVIEWER_KEY, name.trim());
+    if (name.trim())
+      localStorage.setItem(REVIEWER_KEY, name.trim()); // NOSONAR: allow-listed display name, re-cleaned on read
     else localStorage.removeItem(REVIEWER_KEY);
   };
   return <Ctx.Provider value={{ reviewer, setReviewer }}>{children}</Ctx.Provider>;

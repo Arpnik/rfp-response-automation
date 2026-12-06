@@ -24,7 +24,7 @@ services:
 
   frontend:
     build: { context: ./frontend }
-    ports: ["5173:80"]  # nginx serves the built app and proxies /api to the backend
+    ports: ["5173:8080"]  # nginx serves the built app and proxies /api to the backend
     depends_on: [backend]
 
 volumes:
