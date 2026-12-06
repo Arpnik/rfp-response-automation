@@ -1,0 +1,14 @@
+description: RFP where some origins/destinations are unclear: a city name, a blank, and an unknown code (validation + infeasible lane)
+from: shipper
+needs: none
+subject: RFQ: air freight lanes - some locations TBC
+attachment: rfp_custom preset=unclear_airports
+---
+Hi,
+
+Please quote the attached lanes. A couple of the pickup and delivery points are still being
+confirmed on our side, so tell us if anything is unclear.
+
+Thanks,
+Maya Chen
+Acme Shipping

@@ -8,6 +8,7 @@ import type {
   InboxItem,
   InboxList,
   LaneDetail,
+  RfpEmail,
   Proposal,
   Rfp,
   RfpDetail,
@@ -59,6 +60,11 @@ export const api = {
     id: number,
     body: { label: string; reviewer: string; reference?: string | null; notes?: string | null },
   ) => request<{ email_id: number }>(`/inbox/${id}/triage`, json('POST', body)),
+  reprocess: (id: number, reviewer: string) =>
+    request<{ email_id: number; rfp_ref: string; runs_now: boolean; message: string }>(
+      `/inbox/${id}/reprocess`,
+      json('POST', { reviewer }),
+    ),
 
   imports: () => request<ImportJob[]>('/imports'),
   importJob: (id: number) => request<ImportJob>(`/imports/${id}`),
@@ -91,6 +97,10 @@ export const api = {
   rfp: (ref: string) => request<RfpDetail>(`/rfps/${ref}`),
   progress: (ref: string) => request<RfpProgress>(`/rfps/${ref}/progress`),
   lane: (ref: string, laneRef: string) => request<LaneDetail>(`/rfps/${ref}/lanes/${laneRef}`),
+  rfpEmails: (ref: string, laneRef?: string | null) =>
+    request<{ emails: RfpEmail[] }>(
+      `/rfps/${ref}/emails${laneRef ? `?lane_ref=${encodeURIComponent(laneRef)}` : ''}`,
+    ),
   decide: (
     ref: string,
     cpId: number,
@@ -118,8 +128,12 @@ export const api = {
   },
   shippers: () => request<{ items: Shipper[] }>('/shippers'),
   settings: () => request<RoutingSettings>('/settings/route-priority'),
-  saveSettings: (body: { priority: string; max_legs: number; changed_by: string }) =>
-    request<RoutingSettings>('/settings/route-priority', json('PUT', body)),
+  saveSettings: (body: {
+    priority: string;
+    max_legs: number;
+    auto_approve_route_plan?: boolean; // omitted: left as it is
+    changed_by: string;
+  }) => request<RoutingSettings>('/settings/route-priority', json('PUT', body)),
   transitTables: () => request<TransitTables>('/settings/transit-tables'),
   setTransitTableValid: (importId: number, valid: boolean, changedBy: string) =>
     request<TransitTables>(

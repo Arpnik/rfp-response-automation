@@ -3,6 +3,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from models.api.response.reprocess_view import ReprocessView
+
 
 class TriageView(BaseModel):
     label: str
@@ -49,6 +51,9 @@ class InboxItemResponse(BaseModel):
     dmarc: str | None
     spam_verdict: str | None
     thread_ref: str | None
+    label: str | None = None  # current label
+    processed: bool = False  # the workflow has read it (a reply can then be reprocessed)
+    reprocess: ReprocessView | None = None  # set for received pricing and shipper replies
     attachments: list[AttachmentView]
     triage: list[TriageView]
     open_review_reasons: list[str]

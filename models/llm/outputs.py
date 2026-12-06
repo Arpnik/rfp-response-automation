@@ -50,7 +50,10 @@ class RequirementExtractionBatch(BaseModel):
 
 
 class PricedLane(BaseModel):
-    lane_reference: str | None = Field(description="The lane reference code, e.g. RFP-7Q2K-L03, or null if absent.")
+    lane_reference: str | None = Field(
+        description="The lane reference code, e.g. RFP-7Q2K-L03: as written in the reply, or the listed lane whose "
+        "origin and destination the price names. Null only if no single listed lane matches."
+    )
     price_per_ton: float | None = Field(description="Price per metric ton as a number, or null if not stated.")
     currency: str | None = Field(description="ISO currency code such as USD, or null if not stated.")
     unclear: bool = Field(
@@ -81,7 +84,8 @@ class QuoteDraft(LlmDecision):
 class ShipperReplyClassification(LlmDecision):
     intent: ShipperIntent
     proposal_reference: str | None = Field(
-        description="The proposal reference (PRP-...) found in the reply, or null if absent."
+        description="The proposal reference the shipper wrote in the reply, in any form (e.g. 'PRP - 3DP4'), "
+        "normalized as PRP-XXXX; null if they wrote none. Never filled in from the proposal itself."
     )
     reason: str | None = Field(
         description="The shipper's stated reason for the decision, quoted or closely paraphrased; null if none."

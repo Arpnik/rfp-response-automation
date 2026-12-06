@@ -37,7 +37,7 @@ def mailbox_ready(role: str) -> bool:
     return bool(addr and pw and get_settings().app_email)
 
 
-def default_address(role: str, api: Api, unknown: bool = False) -> str:
+def default_address(role: str, api: Api, unknown: bool = False, colleague: bool = False) -> str:
     """The address an injected email claims to come from."""
     if role == "pricing":
         addr = api.get("/config").get("pricing_email")
@@ -47,6 +47,8 @@ def default_address(role: str, api: Api, unknown: bool = False) -> str:
                 "the backend; pricing replies are only trusted from that address (D10)."
             )
         return addr
+    if role == "shipper" and colleague:
+        return "logistics@acme-shipping.example"  # same company domain as Maya, a different person
     if role == "shipper" and not unknown:
         return "maya.chen@acme-shipping.example"
     return f"rfq-{secrets.token_hex(2)}@unknown-freight.example" if unknown else "news@deals-weekly.example"

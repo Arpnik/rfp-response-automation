@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { money } from '../../lib/format';
+import { money, priceError } from '../../lib/format';
 import { Badge, Button, inputCls } from '../ui';
 import { Actions, Notes, type CheckpointProps } from './common';
 import { useDecide } from './useDecide';
@@ -23,6 +23,10 @@ export function PricingReview({ cp }: CheckpointProps) {
   const [decline, setDecline] = useState<number[]>([]);
   const [notes, setNotes] = useState('');
   const decide = useDecide(cp);
+  const errors = Object.fromEntries(
+    lanes.map((l) => [l.lane_id, decline.includes(l.lane_id) ? null : priceError(prices[l.lane_id])]),
+  );
+  const invalid = lanes.filter((l) => errors[l.lane_id]);
   const unresolved = lanes.filter((l) => !decline.includes(l.lane_id) && !(Number(prices[l.lane_id]) > 0));
   return (
     <div className="space-y-3 text-sm">
@@ -50,9 +54,11 @@ export function PricingReview({ cp }: CheckpointProps) {
           )}
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <input
-              className={`${inputCls} w-32`}
+              className={`${inputCls} w-32 ${errors[l.lane_id] ? 'border-red-500 ring-1 ring-red-500' : ''}`}
               type="number"
-              min="0"
+              min="0.01"
+              step="any"
+              aria-invalid={!!errors[l.lane_id]}
               placeholder="price / ton"
               disabled={decline.includes(l.lane_id)}
               value={prices[l.lane_id] ?? ''}
@@ -76,6 +82,9 @@ export function PricingReview({ cp }: CheckpointProps) {
               Decline lane
             </label>
           </div>
+          {errors[l.lane_id] && (
+            <p className="mt-1 text-xs font-medium text-red-600">⚠ {errors[l.lane_id]}</p>
+          )}
         </div>
       ))}
       <Notes value={notes} onChange={setNotes} />
@@ -101,10 +110,16 @@ export function PricingReview({ cp }: CheckpointProps) {
         >
           Save prices and draft the quote
         </Button>
-        {unresolved.length > 0 && (
-          <span className="self-center text-xs text-slate-500">
-            {unresolved.length} lane(s) still need a price or a decline.
+        {invalid.length > 0 ? (
+          <span className="self-center text-xs font-medium text-red-600">
+            Fix the invalid price on {invalid.map((l) => l.lane_ref).join(', ')}: it must be greater than 0.
           </span>
+        ) : (
+          unresolved.length > 0 && (
+            <span className="self-center text-xs text-slate-500">
+              {unresolved.length} lane(s) still need a price or a decline.
+            </span>
+          )
         )}
       </Actions>
     </div>

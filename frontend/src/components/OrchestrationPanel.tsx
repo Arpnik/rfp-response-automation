@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { api } from '../api/client';
 import type { AgentStep } from '../api/types';
-import { humanize, needsHuman, relativeTime } from '../lib/format';
+import { formatTime, humanize, needsHuman, relativeTime } from '../lib/format';
 import { usePanel } from '../lib/panel';
 import { useSteps, type StepFilter } from '../lib/useSteps';
 import { Timeline } from './Timeline';
@@ -26,11 +26,11 @@ function useScope() {
  * Agent orchestration: docked on the right when expanded (the full step timeline), or a thin bar at the
  * bottom when collapsed (what the agent is doing now). The full-page view stays at /orchestration.
  */
-export function OrchestrationPanel() {
+export function OrchestrationPanel({ navCollapsed }: { navCollapsed: boolean }) {
   const { expanded } = usePanel();
   const { pathname } = useLocation();
   if (pathname.startsWith('/orchestration')) return null; // the full page already shows it
-  return expanded ? <ExpandedPanel /> : <CollapsedBar />;
+  return expanded ? <ExpandedPanel /> : <CollapsedBar navCollapsed={navCollapsed} />;
 }
 
 function ExpandedPanel() {
@@ -101,7 +101,8 @@ const STATUS_TEXT: Record<AgentStep['status'], string> = {
 };
 
 /** Collapsed: one line with the latest step, how many threads need a person, and how long ago. */
-function CollapsedBar() {
+/** The bar starts where the left menu ends, so it spans the rest of the width either way. */
+function CollapsedBar({ navCollapsed }: { navCollapsed: boolean }) {
   const { setExpanded } = usePanel();
   const { filter, scope } = useScope();
   const { items } = useSteps(filter, 100);
@@ -118,7 +119,9 @@ function CollapsedBar() {
   const flagged = [...latest.values()].filter(needsHuman).length;
 
   return (
-    <div className="fixed bottom-0 left-48 right-0 z-30 flex h-9 items-center gap-2 border-t border-slate-300 bg-slate-800 px-3 text-xs text-slate-100 shadow-[0_-2px_8px_rgba(0,0,0,0.15)]">
+    <div
+      className={`fixed right-0 bottom-0 z-30 flex ${navCollapsed ? 'left-14' : 'left-48'} transition-[left] duration-200 h-9 items-center gap-2 border-t border-slate-300 bg-slate-800 px-3 text-xs text-slate-100 shadow-[0_-2px_8px_rgba(0,0,0,0.15)]`}
+    >
       <ArrowCircleButton
         direction="up"
         label="Expand panel"
@@ -151,7 +154,11 @@ function CollapsedBar() {
           ⚑{flagged}
         </span>
       )}
-      {last && <span className="shrink-0 text-slate-400">{relativeTime(last.created_at)}</span>}
+      {last && (
+        <span className="shrink-0 text-slate-400 tabular-nums" title={relativeTime(last.created_at)}>
+          {formatTime(last.created_at)}
+        </span>
+      )}
       <Link
         to="/orchestration"
         className="shrink-0 rounded px-1.5 py-0.5 hover:bg-slate-700"

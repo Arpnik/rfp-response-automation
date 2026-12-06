@@ -12,6 +12,7 @@ See [Design.md](Design.md) for the full design (v0.8; section 20 lists the chang
 
 - [Architecture](#architecture)
 - [Repository layout](#repository-layout)
+- [How route planning works](#how-route-planning-works)
 - [1. Prerequisites](#1-prerequisites)
 - [2. Install](#2-install)
 - [3. Configure `.env`](#3-configure-env)
@@ -72,6 +73,136 @@ scripts/simulator/ plays the pricing team (real mailbox or inject), shippers and
 | `scripts/hooks/` | Helpers used by the pre-commit hooks |
 | `.github/workflows/` | CI on push and pull request to `main` |
 | `data/` | Mock data: `Air_Freight_RFP_Mock_Data.xlsx` (Shipper RFP + Transit Table) |
+
+## How route planning works
+
+From a transit-table upload to the route chosen for each lane. There are four stages:
+
+1. A transit table is imported, and its flights go into an in-memory graph.
+2. An RFP arrives, and each lane's required services are worked out.
+3. Every possible route is found and checked against the lane's needs.
+4. A person reviews and approves the routes.
+
+Only stage 2 uses the LLM to read services, and only on the RFP side. The services a flight offers are always read with fixed rules. Routing itself is deterministic: the same graph, lane, and settings always give the same routes.
+
+### Special services
+
+There are six fixed services (`models/domain/enums.py`):
+- `STANDARD_GENERAL_CARGO`
+- `FRAGILE_HANDLING`
+- `DANGEROUS_GOODS`
+- `HIGH_VALUE_SECURITY`
+- `OVERSIZED_CARGO`
+- `TEMPERATURE_CONTROLLED_2_8C`
+
+Flights and lanes are both reduced to this list, so matching a lane to a flight is an exact comparison. Standard general cargo is the baseline: every flight is assumed to carry it, so it never blocks a route.
+
+### Stage 1: Import the transit table
+
+Code: `ai_workflows/tools/imports/` and `ai_workflows/tools/routing/transit.py`.
+
+1. **Upload.** On the Imports page, choose *Transit table* and upload a CSV or Excel file. For a workbook with several sheets, you pick the sheet.
+2. **Column mapping:** which column is origin, destination, transit days, and services.
+   - **Rules first** (`mapping.py`). Each header is normalised (lower case, filler words such as "airport" or "days" removed) and compared with the known names for each field.
+   - **LLM for the rest** (`service.py`, `map_sheet`). Headers the rules can't match are sent to Claude in one call, with up to five sample values from each column. Claude returns a field (or none), a confidence, and a reason for each header.
+   - **Review when unsure.** The import waits on the Imports page for a person to confirm the mapping when:
+     - an LLM mapping is below the confidence threshold (`TRIAGE_MIN_CONFIDENCE`, default 0.85), or
+     - a required field has no column.
+   - The LLM only matches **headers**. It never decides which services a flight offers.
+3. **Row validation** (`validate.py`). Each row is checked.
+   - The services cell is split on `,` `;` `|` `/` or new lines.
+   - Each name is matched to the fixed list with patterns (`services.py`). For example, "hazmat" or "DG" becomes dangerous goods, and "reefer" or "2-8C" becomes temperature controlled.
+   - A row with a service name not on the list is rejected and reported with its row number. Rows are never dropped silently.
+4. **Load into the graph** (`load_transit_table`).
+   - The valid rows are saved as `flight` rows, and the upload's flights are added to the in-memory graph.
+   - The graph is a map from each airport to the flights leaving it.
+   - Routing only ever reads this graph, never the flights table. The graph is rebuilt from the database when the backend starts.
+5. **Several tables at once** (`tools/routing/graph.py`).
+   - Every valid upload is in the graph. For the same origin→destination pair, only the **newest** upload's flights are used.
+   - In **Settings → Transit tables** you can invalidate an upload: its flights leave the graph, and older flights for those pairs come back. Re-validating adds it again.
+   - Routes already chosen don't change. New RFPs and re-plans use the updated graph.
+   - If an RFP reached routing while no valid table was loaded, it pauses at a *Transit table required* checkpoint and continues when one is loaded.
+
+### Stage 2: Work out what each lane needs
+
+Code: `ai_workflows/nodes/parse_requirements.py` and `ai_workflows/tools/requirements/keywords.py`.
+
+Each lane of an RFP has an origin, a destination, a maximum transit time in days, and the shipper's free-text note, such as *"please arrange dangerous-goods handling on every leg"*.
+
+1. **LLM extraction.** Lanes are sent to Claude in batches of 20. For each lane, Claude returns:
+   - the required services, from the fixed list,
+   - notes,
+   - a confidence, and
+   - any ambiguous phrases.
+2. **Keyword cross-check.** Fixed patterns run on the same note. They give their own answer only when every request in the note matches a known phrase and nothing is negated or hedged ("no special handling", "maybe fragile").
+3. **Requirement confirmation checkpoint.** A person confirms a lane's services on the RFP page when:
+   - Claude's confidence is below the threshold,
+   - Claude flags an ambiguous phrase,
+   - Claude returns nothing for the lane, or
+   - the keyword rules and Claude disagree.
+
+   Nothing is guessed.
+
+When this stage is done, each lane has a confirmed list of required services.
+
+### Stage 3: Find and check every route
+
+Code: `ai_workflows/tools/routing/engine.py` (`route_lane`), called for each lane by `ai_workflows/nodes/plan_routes.py`.
+
+Settings → Routing controls two things:
+- **Max legs:** default 2, between 1 and 4.
+- **Route priority:** *fewest legs, then shortest time*, or *shortest time, then fewest legs*.
+
+For each lane:
+
+1. **Find all paths** (`enumerate_paths`). A search outward from the origin keeps every path that:
+   - reaches the destination,
+   - never visits the same airport twice, and
+   - has at most *max legs* flights.
+2. **Check each path** (`evaluate_path`).
+   - **Time:** the transit days of its legs are added up and compared with the lane's maximum.
+   - **Services:** a service counts as met only if **every leg** offers it. One leg without dangerous-goods handling means the path fails dangerous goods. So "including on connecting flights" is always enforced.
+   - A path is **feasible** when it arrives within the maximum and no required service is unmet.
+3. **Rank and choose.**
+   - All paths are sorted by the route priority, with the path text as a final tie-break so results are repeatable.
+   - The first **feasible** path is selected.
+   - Every path, feasible or not, is saved as a `route` row, so a person can switch to another one later.
+4. **When nothing is feasible.** The lane is marked infeasible, with one of three reasons:
+   - no path exists within the leg limit,
+   - every path is too slow (with the fastest time given), or
+   - paths arrive in time but miss a service (with the missing services named).
+
+   The 3 **nearest misses** are kept: fewest missing services first, then fewest days over the limit, then the route priority.
+
+Each lane's result, and the rule that produced it, is written to the agent orchestration log and to Langfuse.
+
+Example from the mock data, with max legs 2:
+
+| Lane | Needs | Result |
+|---|---|---|
+| MEX → CDG | Dangerous goods on every leg, ≤ 11 days | Direct flight with DG, 11 days → **routed** |
+| DFW → MEX | High-value security on every leg, ≤ 17 days | DFW → YYZ → MEX, both legs with security, 15 days → **routed** |
+| FRA → MEX | DG **and** oversized on every leg, ≤ 13 days | No path offers both on every leg in time → **infeasible** |
+
+### Stage 4: People review the routes
+
+1. **Lane override checkpoint (only if a lane is infeasible).** For each such lane, a person sees the reason and the nearest misses, then either:
+   - accepts a near-miss route, knowingly missing a service or the deadline, or
+   - declines the lane.
+
+   Lanes left undecided are declined.
+2. **Route plan approval (Checkpoint 1, always).** Every lane is shown with its chosen route, any unmet services, and any decline reasons. The reviewer can:
+   - approve,
+   - switch a lane to another saved route,
+   - decline a lane,
+   - **re-plan** after changing the routing settings, which runs stage 3 again, or
+   - reject the RFP.
+
+   **Auto mode** (Settings → Routing, off by default) skips this checkpoint when every lane was routed by the agent with every requested service and within its maximum transit time. The skip is logged as an `auto_approve` step. Auto mode skips nothing else: uncertain cases (low LLM confidence, a lane with no full route, an unclear price, a new shipper) and every email to the shipper still wait for a person.
+3. **Pricing.** Only routed lanes continue. They get lane references (`RFP-XXXX-L01`, …) and pricing requests go to the pricing team. If no lane is routable, the RFP ends.
+4. **Price checks.** A price per ton must be a number greater than 0.
+   - **From the pricing team:** a 0 or negative price is kept for the audit trail, but marked *unclear* with the error. The lane then goes to pricing review.
+   - **Typed by a person** at pricing review or quote approval: a bad value is refused. The API returns 422 naming the lane, and the form shows the error and blocks submitting.
 
 ## 1. Prerequisites
 
@@ -302,6 +433,12 @@ How each kind of scenario is sent:
 1. Copy a scenario file in the right folder.
 2. Keep its layout:
    - header lines: `description`, `from`, `subject`, `needs`, and optionally `attachment`, `address`, `spf`/`dkim`/`dmarc`/`spam`
+   - `attachment` options:
+     - `rfp_sample rows=8,15,22` takes rows from the mock RFP sheet, as a range (`1-5`), a list, or both.
+     - `rfp_custom preset=unclear_airports` builds lanes the mock data doesn't have (see `CUSTOM_RFPS` in `scripts/simulator/attachments.py`).
+   - `address` options:
+     - `unknown`: a new made-up sender.
+     - `colleague`: another address at the test shipper's company domain.
    - a `---` line
    - the body
 

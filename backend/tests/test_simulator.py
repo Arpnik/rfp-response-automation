@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from scripts.simulator import __main__ as sim
-from scripts.simulator import context
+from scripts.simulator import attachments, context
 from scripts.simulator.scenario import all_scenarios, render, suites
 
 DATA = Path(__file__).resolve().parents[2] / "data" / "Air_Freight_RFP_Mock_Data.xlsx"
@@ -14,7 +14,7 @@ DATA = Path(__file__).resolve().parents[2] / "data" / "Air_Freight_RFP_Mock_Data
 
 def test_every_scenario_parses_and_renders():
     scenarios = all_scenarios()
-    assert len(scenarios) == 16
+    assert len(scenarios) == 24
     assert {n.split("/")[0] for n in scenarios} == {"pricing", "shipper", "other"}
     assert all(n.startswith("pricing/") for n, s in scenarios.items() if s.sender == "pricing")
     ctx = context.AppContext(
@@ -25,6 +25,8 @@ def test_every_scenario_parses_and_renders():
     )
     for sc in scenarios.values():
         render(sc.subject + sc.body, ctx.values())  # every placeholder has a value
+        if sc.attachment:
+            attachments.build(sc.attachment, ctx)  # every attachment spec builds (rows, presets)
     for items in suites().values():
         assert all(i in scenarios for i in items)
 

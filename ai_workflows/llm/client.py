@@ -41,10 +41,13 @@ class PromptTemplate:
     user: str
 
     def render(self, **variables: Any) -> tuple[str, str]:
-        user = self.user
+        """Fill {{name}} placeholders in both sections (a system-section variable was once left unfilled)."""
+        system, user = self.system, self.user
         for k, v in variables.items():
-            user = user.replace("{{" + k + "}}", v if isinstance(v, str) else json.dumps(v, indent=2, default=str))
-        return self.system, user
+            text = v if isinstance(v, str) else json.dumps(v, indent=2, default=str)
+            system = system.replace("{{" + k + "}}", text)
+            user = user.replace("{{" + k + "}}", text)
+        return system, user
 
 
 @lru_cache

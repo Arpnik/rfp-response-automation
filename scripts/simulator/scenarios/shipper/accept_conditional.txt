@@ -1,0 +1,12 @@
+description: Shipper "accepts" only on a condition (not a clear accept: clarification or answer, never auto-accepted)
+from: shipper
+needs: proposal
+subject: Re: [{{proposal_ref}}] Proposal
+---
+Hi,
+
+We can accept proposal {{proposal_ref}} if you can bring the rates down by 10% and confirm
+space for next week. Otherwise we will need to look elsewhere.
+
+Thanks,
+Maya

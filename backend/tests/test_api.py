@@ -35,6 +35,11 @@ def test_settings_roundtrip_and_lowest_cost_disabled(client):
         "/settings/route-priority", json={"priority": "transit_then_fewest_legs", "max_legs": 3, "changed_by": "alex"}
     ).json()
     assert r["priority"] == "transit_then_fewest_legs" and r["max_legs"] == 3 and r["changed_by"] == "alex"
+    assert r["auto_approve_route_plan"] is False  # auto mode is off until someone turns it on
+    body = {"priority": "transit_then_fewest_legs", "max_legs": 3, "changed_by": "alex"}
+    r = client.put("/settings/route-priority", json={**body, "auto_approve_route_plan": True}).json()
+    assert r["auto_approve_route_plan"] is True
+    assert client.put("/settings/route-priority", json=body).json()["auto_approve_route_plan"] is True  # omitted: kept
     assert (
         client.put(
             "/settings/route-priority", json={"priority": "lowest_cost", "max_legs": 2, "changed_by": "alex"}

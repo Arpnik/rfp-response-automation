@@ -1,0 +1,22 @@
+# Keep the backend build context small and stable: local environments, caches, data, and the frontend
+# (built separately from ./frontend) never belong in the image, and changes to them would break layer caching.
+.git
+.github
+.venv
+**/__pycache__
+**/*.pyc
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.env
+.env.*
+frontend
+storage
+logs
+data
+images
+docs
+scripts
+**/tests
+*.md
+!README.md

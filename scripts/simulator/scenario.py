@@ -9,7 +9,8 @@ Header keys:
     subject      subject line (placeholders allowed)
     needs        none | rfp | proposal        (what app data must exist first)
     attachment   generator name and options, e.g. "rfp_sample rows=2-6" (see attachments.py)
-    address      'unknown' = a fresh made-up sender address (inject transport only)
+    address      'unknown' = a fresh made-up sender address; 'colleague' = another address at the test
+                 shipper's company domain (inject transport only)
     spf / dkim / dmarc / spam   authentication results; honoured only by the inject transport
 """
 
@@ -32,6 +33,7 @@ class Scenario:
     needs: str = "none"
     attachment: str | None = None
     unknown_address: bool = False
+    colleague_address: bool = False
     auth: dict[str, str] = field(default_factory=dict)
 
     def variables(self) -> set[str]:
@@ -61,6 +63,7 @@ def parse(path: Path) -> Scenario:
         needs=meta.get("needs", "none"),
         attachment=meta.get("attachment") or None,
         unknown_address=meta.get("address") == "unknown",
+        colleague_address=meta.get("address") == "colleague",
         auth={k: meta[k] for k in ("spf", "dkim", "dmarc", "spam") if k in meta},
     )
 

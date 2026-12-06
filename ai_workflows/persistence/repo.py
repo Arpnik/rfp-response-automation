@@ -8,6 +8,7 @@ from sqlmodel import Session, SQLModel, col, select
 from ai_workflows.tools.references.matching import KnownReference
 from models.config.settings import get_settings
 from models.config.user_settings import (
+    AUTO_APPROVE_ROUTE_PLAN_KEY,
     DEFAULT_MAX_LEGS,
     DEFAULT_ROUTE_PRIORITY,
     MAX_LEGS_KEY,
@@ -81,9 +82,11 @@ def get_setting(s: Session, key: str) -> UserSetting | None:
 def routing_settings(s: Session) -> RoutingSettings:
     p = get_setting(s, ROUTE_PRIORITY_KEY)
     m = get_setting(s, MAX_LEGS_KEY)
+    a = get_setting(s, AUTO_APPROVE_ROUTE_PLAN_KEY)
     return RoutingSettings(
         priority=RoutePriority(p.value) if p else DEFAULT_ROUTE_PRIORITY,
         max_legs=int(m.value) if m else DEFAULT_MAX_LEGS,
+        auto_approve_route_plan=a is not None and a.value == "true",
     )
 
 

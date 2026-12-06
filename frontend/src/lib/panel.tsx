@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 
 /**
  * The Orchestration panel: what it is focused on (the RFP being viewed and, optionally, one lane), and
@@ -29,14 +29,16 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   const [expanded, setExpandedState] = useState(
     () => !['collapsed', 'closed'].includes(localStorage.getItem(KEY) ?? ''),
   );
-  const setFocus = (r: string | null, l: string | null = null) => {
+  // Stable across renders: pages call setFocus from effects that list it as a dependency. A new function
+  // on every render re-ran those effects after each change, which reset the focus (and dropped a picked lane).
+  const setFocus = useCallback((r: string | null, l: string | null = null) => {
     setRfp(r);
     setLane(l);
-  };
-  const setExpanded = (v: boolean) => {
+  }, []);
+  const setExpanded = useCallback((v: boolean) => {
     setExpandedState(v);
     localStorage.setItem(KEY, v ? 'expanded' : 'collapsed');
-  };
+  }, []);
   return <Ctx.Provider value={{ rfpRef, laneRef, setFocus, expanded, setExpanded }}>{children}</Ctx.Provider>;
 }
 

@@ -1,0 +1,13 @@
+description: RFP where no lane has a feasible route (lane override for every lane; declining all ends the RFP)
+from: shipper
+needs: none
+subject: RFQ: urgent lanes
+attachment: rfp_sample rows=1,4,6,12
+---
+Hi,
+
+We need rates for the attached lanes. Transit times are tight, so please check them carefully.
+
+Thanks,
+Maya Chen
+Acme Shipping

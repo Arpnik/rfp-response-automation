@@ -1,18 +1,32 @@
-import type { Checkpoint, RfpDetail } from '../api/types';
-import { formatTime, humanize } from '../lib/format';
+import type { Checkpoint, ProgressStatus, RfpDetail } from '../api/types';
+import { humanize } from '../lib/format';
+import { STATUS_LOOK } from './progress/status';
 import { Card } from './ui';
 
-const DOT: Record<string, string> = {
-  approved: 'bg-emerald-500 border-emerald-600',
-  edited: 'bg-blue-500 border-blue-600',
-  rejected: 'bg-red-500 border-red-600',
-  skipped: 'bg-slate-400 border-slate-500',
+/** Date and time in the browser's own time zone, with the zone shown (e.g. "Dec 6, 10:15 AM EST"). */
+const localTime = (iso: string | null) =>
+  iso
+    ? new Date(iso).toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      })
+    : '—';
+
+/** A decision shown in the workflow-progress colours: approved or edited is done, rejected stops the RFP. */
+const DECISION_STATUS: Record<string, ProgressStatus> = {
+  approved: 'done',
+  edited: 'done',
+  rejected: 'stopped',
+  skipped: 'skipped',
 };
 
 interface Next {
   who: string;
   what: string;
-  tone: string; // circle and text colours
+  status: ProgressStatus; // drives the colours, as in workflow progress
 }
 
 /** Who has to act next on this RFP: a person, the pricing team, the shipper, or the agent. */
@@ -22,20 +36,20 @@ function nextUp(d: RfpDetail, pending: Checkpoint[]): Next {
     return {
       who: 'You',
       what: 'The run failed: fix the cause and click Retry',
-      tone: 'border-red-500 text-red-700',
+      status: 'error',
     };
   if (pending.length)
     return {
       who: 'You',
       what: pending.map((c) => c.human_action).join(' · '),
-      tone: 'border-amber-500 text-amber-800',
+      status: 'waiting_human',
     };
   if (r.waiting_on === 'pricing') {
     const missing = Array.isArray(d.pricing.missing) ? d.pricing.missing.length : null;
     return {
       who: 'Pricing team',
       what: `Reply with prices${missing ? ` (${missing} lane${missing > 1 ? 's' : ''} still missing)` : ''}`,
-      tone: 'border-violet-500 text-violet-800',
+      status: 'waiting_reply',
     };
   }
   if (r.waiting_on === 'shipper')
@@ -44,18 +58,18 @@ function nextUp(d: RfpDetail, pending: Checkpoint[]): Next {
       what: `Accept, reject, or ask about ${d.proposal?.proposal_ref ?? 'the quote'}${
         d.proposal?.days_waiting != null ? ` (waiting ${d.proposal.days_waiting} day(s))` : ''
       }`,
-      tone: 'border-violet-500 text-violet-800',
+      status: 'waiting_reply',
     };
   if (d.graph.finished)
     return {
       who: 'Nobody',
       what: `Finished: ${humanize(r.status)}`,
-      tone: 'border-slate-700 text-slate-800',
+      status: 'done',
     };
-  return { who: 'Agent', what: 'Working on the next step', tone: 'border-blue-500 text-blue-700' };
+  return { who: 'Agent', what: 'Working on the next step', status: 'running' };
 }
 
-/** Decisions made so far as a trail (o──o──o), ending in who has to decide next. */
+/** Actions people have taken so far as a trail (o──o──o), ending in who has to decide next. */
 export function DecisionTrail({ d }: { d: RfpDetail }) {
   const pending = d.checkpoints.filter((c) => c.status === 'pending');
   const decided = d.checkpoints
@@ -63,40 +77,53 @@ export function DecisionTrail({ d }: { d: RfpDetail }) {
     .sort((a, b) => (a.decided_at ?? '').localeCompare(b.decided_at ?? '') || a.id - b.id);
   const next = nextUp(d, pending);
   const finished = next.who === 'Nobody';
+  const nextLook = STATUS_LOOK[next.status];
 
   return (
-    <Card title="Decisions so far">
+    <Card title="Actions taken by Human">
       <ol className="flex w-full overflow-x-auto pb-1">
-        {decided.map((c) => (
-          <li key={c.id} className="min-w-[150px] flex-1">
-            <div className="flex items-center">
-              <span
-                className={`h-4 w-4 shrink-0 rounded-full border-2 ${DOT[c.status] ?? DOT.skipped}`}
-                title={c.status}
-              />
-              <span className="h-0.5 flex-1 bg-slate-400" />
-            </div>
-            <div className="mt-1.5 pr-3 text-xs">
-              <div className="font-semibold text-slate-800">{humanize(c.type)}</div>
-              <div className="capitalize text-slate-600">{c.status}</div>
-              <div className="text-slate-500">
-                {c.decided_by} · {formatTime(c.decided_at)}
+        {decided.map((c) => {
+          const look = STATUS_LOOK[DECISION_STATUS[c.status] ?? 'skipped'];
+          return (
+            <li key={c.id} className="min-w-[130px] flex-1">
+              <div className="mb-1 h-4 pr-3 text-[11px] whitespace-nowrap text-slate-500">
+                {localTime(c.decided_at)}
               </div>
-              {c.notes && <div className="mt-0.5 italic text-slate-600">“{c.notes}”</div>}
-            </div>
-          </li>
-        ))}
-        <li className="min-w-[200px] flex-1">
+              <div className="flex items-center">
+                <span
+                  className="h-4 w-4 shrink-0 rounded-full border-2"
+                  style={{ backgroundColor: look.edge, borderColor: look.edge }}
+                  title={c.status}
+                />
+                <span className="h-0.5 flex-1 bg-slate-400" />
+              </div>
+              <div className="mt-1.5 pr-3 text-xs">
+                <div className="font-semibold text-slate-800">{humanize(c.type)}</div>
+                <span
+                  className={`mt-0.5 inline-flex items-center gap-1 rounded-full px-1.5 py-px font-medium capitalize ring-1 ring-inset ${look.pill}`}
+                >
+                  {look.icon} {c.status}
+                </span>
+                <div className="text-slate-500">{c.decided_by}</div>
+                {c.notes && <div className="mt-0.5 italic text-slate-600">“{c.notes}”</div>}
+              </div>
+            </li>
+          );
+        })}
+        <li className="min-w-[170px] flex-1">
+          <div className="mb-1 h-4" />
           <div className="flex items-center">
             <span
-              className={`h-4 w-4 shrink-0 rounded-full border-2 ${
-                finished
-                  ? 'border-slate-700 bg-slate-700'
-                  : `${next.tone} animate-pulse border-dashed bg-white`
-              }`}
+              className={`h-4 w-4 shrink-0 rounded-full border-2 ${finished ? '' : 'animate-pulse border-dashed bg-white'}`}
+              style={{ borderColor: nextLook.edge, ...(finished ? { backgroundColor: nextLook.edge } : {}) }}
             />
           </div>
-          <div className={`mt-1.5 text-xs ${next.tone.split(' ').find((c) => c.startsWith('text-'))}`}>
+          <div className={`mt-1.5 text-xs ${nextLook.text}`}>
+            <span
+              className={`mb-0.5 inline-flex items-center gap-1 rounded-full px-1.5 py-px font-medium ring-1 ring-inset ${nextLook.pill}`}
+            >
+              {nextLook.icon} {finished ? 'Complete' : nextLook.label}
+            </span>
             <div className="font-semibold">{finished ? 'Complete' : `Next: ${next.who}`}</div>
             <div>{next.what}</div>
           </div>

@@ -10,9 +10,23 @@ from ai_workflows.nodes._pricing import pricing_status
 from ai_workflows.persistence.repo import aware, lanes_for, pending_checkpoints, proposal_for
 from backend.app.services import runtime
 from backend.app.services.views import days_waiting
-from models.api.response.rfp_progress import RfpProgressResponse
-from models.db.tables import AgentStepRow, KickoffMeeting, Rfp, Shipper
-from models.domain.enums import LaneStatus
+from models.api.response.rfp_progress import EndView, RfpProgressResponse
+from models.db.tables import AgentStepRow, Checkpoint, KickoffMeeting, Proposal, Rfp, Shipper
+from models.domain.enums import CheckpointStatus, LaneStatus, ProposalStatus
+
+CHECKPOINT_LABELS = {
+    "column_mapping_review": "Column mapping review",
+    "shipper_review": "Shipper review",
+    "route_plan_approval": "Route plan approval",
+    "quote_approval": "Quote approval",
+    "kickoff_approval": "Kickoff approval",
+}
+# Endings with no person behind them: what the agent found.
+AGENT_ENDINGS = {
+    "no_lanes": "No readable lane table, or no valid lane rows, in the RFP.",
+    "no_routable_lanes": "No lane could be routed, so there was nothing to price.",
+    "blocked": "The sender belongs to a blocked shipper.",
+}
 
 
 @lru_cache
@@ -64,6 +78,49 @@ def _summaries(s: Session, rfp: Rfp) -> dict[str, str]:
     return out
 
 
+def describe_end(
+    outcome: str | None,
+    proposal: Proposal | None,
+    shipper: str,
+    checkpoints: list[Checkpoint],
+    last_step: AgentStepRow | None,
+) -> EndView:
+    """Who ended the run and why: the shipper's decision, a person's rejection, or what the agent found."""
+    accepts = (ProposalStatus.ACCEPTED, ProposalStatus.ACCEPTED_NOT_STORED)
+    if proposal is not None and proposal.status in (*accepts, ProposalStatus.REJECTED):
+        accepted = proposal.status in accepts
+        return EndView(
+            verdict="approved" if accepted else "rejected",
+            label=f"{'Accepted' if accepted else 'Rejected'} by {shipper}",
+            title=f"{'Accepted' if accepted else 'Rejected'} by {shipper} (shipper)",
+            by=shipper,
+            reason=proposal.reason or "No reason given.",
+            at=aware(proposal.decided_at),
+        )
+    rejected = [c for c in checkpoints if c.status == CheckpointStatus.REJECTED]
+    if rejected:
+        c = max(rejected, key=lambda c: (aware(c.decided_at) or aware(c.created_at), c.id))
+        who = c.decided_by or "a reviewer"
+        where = CHECKPOINT_LABELS.get(c.type, c.type.replace("_", " ").capitalize())
+        return EndView(
+            verdict="rejected",
+            label=f"Rejected by {who}",
+            title=f"Rejected by {who} at {where}",
+            by=who,
+            reason=c.notes or (c.decision or {}).get("notes") or "No reason given.",
+            at=aware(c.decided_at),
+        )
+    reason = AGENT_ENDINGS.get(outcome or "") or (last_step.reasoning if last_step else None)
+    return EndView(
+        verdict="closed",
+        label="Closed by the agent",
+        title="Closed by the agent",
+        by="Agent",
+        reason=reason or "The run ended.",
+        at=aware(last_step.created_at) if last_step else None,
+    )
+
+
 def rfp_progress(s: Session, rfp: Rfp) -> RfpProgressResponse:
     rows = s.exec(
         select(AgentStepRow).where(AgentStepRow.thread_ref == rfp.rfp_ref).order_by(col(AgentStepRow.id))
@@ -84,15 +141,26 @@ def rfp_progress(s: Session, rfp: Rfp) -> RfpProgressResponse:
         PendingCheckpoint(id=cp.id, type=cp.type, human_action=HUMAN_ACTION.get(cp.type, cp.type))
         for cp in pending_checkpoints(s, rfp.id)
     ]
-    return build_progress(
+    graph = runtime.runner().status(rfp.rfp_ref)
+    progress = build_progress(
         ProgressInput(
             rfp_ref=rfp.rfp_ref,
             rfp_status=rfp.status,
             waiting_on=rfp.waiting_on,
-            graph=runtime.runner().status(rfp.rfp_ref),
+            graph=graph,
             steps=steps,
             pending=pending,
             edges=_graph_edges(),
             summaries=_summaries(s, rfp),
         )
     )
+    if progress.finished:
+        sh = s.get(Shipper, rfp.shipper_id) if rfp.shipper_id else None
+        progress.end = describe_end(
+            graph.get("outcome"),
+            proposal_for(s, rfp.id),
+            (sh.name if sh else None) or rfp.sender_name or rfp.sender_address,
+            list(s.exec(select(Checkpoint).where(Checkpoint.rfp_id == rfp.id)).all()),
+            rows[-1] if rows else None,
+        )
+    return progress

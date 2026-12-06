@@ -6,16 +6,19 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from sqlmodel import Session, col, func, select
 
-from ai_workflows.integrations.email.inbox import manual_triage
+from ai_workflows.integrations.email.inbox import ReprocessRefused, manual_triage, reprocess_email
 from ai_workflows.persistence.repo import aware, one
 from ai_workflows.tools.imports.reader import list_sheets, read_sheet
 from backend.app.persistence.session import get_session
 from backend.app.services import runtime
+from backend.app.services.rfp_emails import reprocess_view
 from models.api.request.manual_triage import ManualTriageRequest
+from models.api.request.reprocess_email import ReprocessEmailRequest
 from models.api.response.attachment_preview import AttachmentPreviewResponse
 from models.api.response.inbox_item import AttachmentView, InboxItemResponse, ReferenceOption, TriageView
 from models.api.response.inbox_list import InboxListResponse, InboxSummary
 from models.api.response.manual_triage import ManualTriageResponse
+from models.api.response.reprocess_email import ReprocessEmailResponse
 from models.config.settings import get_settings
 from models.db.tables import EmailAttachment, EmailMessage, EmailTriageRow, Lane, Proposal, Reference, ReviewItem, Rfp
 from models.domain.enums import EmailDirection, ReviewStatus
@@ -119,6 +122,9 @@ def get_email(email_id: int, s: Session = Depends(get_session)) -> InboxItemResp
         dmarc=r.dmarc,
         spam_verdict=r.spam_verdict,
         thread_ref=r.thread_ref,
+        label=r.current_label,
+        processed=r.processed,
+        reprocess=reprocess_view(r),
         attachments=[
             AttachmentView(id=a.id, file_name=a.file_name, content_type=a.content_type, import_job_id=a.import_job_id)
             for a in atts
@@ -151,6 +157,28 @@ def triage_manually(email_id: int, req: ManualTriageRequest, s: Session = Depend
         raise HTTPException(422, str(e)) from e
     runtime.submit(manual_triage, email_id, req.label, req.reviewer, req.reference, runtime.runner(), req.notes)
     return ManualTriageResponse(email_id=email_id, label=req.label, reference=req.reference, thread_ref=None)
+
+
+@router.post("/inbox/{email_id}/reprocess", response_model=ReprocessEmailResponse)
+def reprocess(email_id: int, req: ReprocessEmailRequest, s: Session = Depends(get_session)) -> ReprocessEmailResponse:
+    """Read a pricing or shipper reply again (e.g. after a prompt fix). Refused (409) when it could do harm."""
+    if s.get(EmailMessage, email_id) is None:
+        raise HTTPException(404, "Email not found")
+    runner = runtime.runner()
+    try:
+        rfp_ref, label, runs_now = reprocess_email(email_id, req.reviewer, runner)
+    except ReprocessRefused as e:
+        raise HTTPException(409, str(e)) from e
+    if runs_now:
+        runtime.submit(runner.resume_if_waiting, rfp_ref, label)
+    return ReprocessEmailResponse(
+        email_id=email_id,
+        rfp_ref=rfp_ref,
+        runs_now=runs_now,
+        message="Reading it again now."
+        if runs_now
+        else f"Queued: {rfp_ref} will read it when it next waits for this kind of reply.",
+    )
 
 
 # Types a browser may show in a tab. Anything else (HTML, SVG, scripts, Office files) only downloads,

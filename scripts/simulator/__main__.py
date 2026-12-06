@@ -29,7 +29,7 @@ def build_message(sc: Scenario, ctx: context.AppContext, api: context.Api, via: 
         addr = (
             ctx.shipper_address
             if (sc.sender == "shipper" and sc.needs == "proposal")
-            else transport.default_address(sc.sender, api, sc.unknown_address)
+            else transport.default_address(sc.sender, api, sc.unknown_address, sc.colleague_address)
         )
     else:
         addr = transport.account(sc.sender)[0]

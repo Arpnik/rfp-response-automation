@@ -7,6 +7,8 @@ import { formatTime } from '../../lib/format';
 import { useReviewer } from '../../lib/reviewer';
 import { useSteps } from '../../lib/useSteps';
 import { Attachments } from '../Attachments';
+import { RfpEmails } from '../RfpEmails';
+import { ReprocessLatestReply } from '../ReprocessButton';
 import { CheckpointPanel } from '../checkpoints/CheckpointPanel';
 import { StepRow } from '../Timeline';
 import { Button, Empty, ErrorBox } from '../ui';
@@ -105,6 +107,26 @@ export function StageDrawer({
           </dl>
 
           {stage.key === 'intake' && <OriginalEmail detail={detail} />}
+          {stage.key === 'pricing' && (
+            <section>
+              <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                Pricing emails (oldest first)
+              </h3>
+              <RfpEmails
+                rfpRef={progress.rfp_ref}
+                kinds={['pricing_request', 'pricing_reply']}
+                emptyText="No pricing emails yet."
+              />
+            </section>
+          )}
+          {!progress.finished &&
+            progress.current_stage === stage.key &&
+            (stage.key === 'pricing' || stage.key === 'shipper_reply') && (
+              <ReprocessLatestReply
+                rfpRef={progress.rfp_ref}
+                kind={stage.key === 'pricing' ? 'pricing_reply' : 'shipper_reply'}
+              />
+            )}
           {stage.status === 'error' && <ErrorPanel rfpRef={progress.rfp_ref} error={stage.error} />}
           {stage.status === 'waiting_reply' && (
             <div className="rounded-md border border-violet-200 bg-violet-50 px-3 py-2 text-violet-900">

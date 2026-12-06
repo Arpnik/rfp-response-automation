@@ -1,7 +1,8 @@
-"""Shared pricing helpers: the lane table sent to pricing, and which lanes still need a price."""
+"""Shared pricing helpers: the lane table sent to pricing, which lanes still need a price, and price checks."""
 
 import csv
 import io
+import math
 
 from sqlmodel import Session
 
@@ -23,6 +24,21 @@ CSV_COLUMNS = [
     "price_per_ton",
     "currency",
 ]
+
+
+def price_problem(price: object) -> str | None:
+    """Why a price per ton can't be used, or None if it's valid: it must be a finite number above 0."""
+    if price is None or isinstance(price, bool):
+        return "No price given."
+    try:
+        value = float(price)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return f"'{price}' is not a number."
+    if not math.isfinite(value):
+        return f"'{price}' is not a valid number."
+    if value <= 0:
+        return f"Price must be greater than 0; got {value:g}."
+    return None
 
 
 def priceable_lanes(s: Session, rfp_id: int) -> list[Lane]:

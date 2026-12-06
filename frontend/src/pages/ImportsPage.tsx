@@ -27,11 +27,28 @@ const DATASETS = [
   { value: 'pricing_reply', label: 'Pricing reply sheet' },
 ];
 
+const LIST_FILTERS = [
+  { value: '', label: 'All' },
+  { value: 'transit_table', label: 'Transit' },
+  { value: 'rfp_lanes', label: 'RFP' },
+] as const;
+
+/** Where the file came from: attached to an email the app received, or uploaded on this page. */
+function SourceBadge({ source }: { source: string }) {
+  return source === 'email_attachment' ? (
+    <Badge tone="violet">From email</Badge>
+  ) : (
+    <Badge tone="blue">Uploaded in UI</Badge>
+  );
+}
+
 export function ImportsPage() {
   const { importId } = useParams();
   const { setFocus } = usePanel();
   useEffect(() => setFocus(null), [setFocus]);
   const list = useQuery({ queryKey: ['imports'], queryFn: api.imports });
+  const [filter, setFilter] = useState<(typeof LIST_FILTERS)[number]['value']>('');
+  const shown = list.data?.filter((j) => !filter || j.dataset === filter) ?? [];
 
   return (
     <div className="space-y-4">
@@ -46,14 +63,39 @@ export function ImportsPage() {
       <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className="space-y-4">
           <UploadCard />
-          <Card title="Recent imports">
+          <Card
+            title="Recent imports"
+            actions={
+              <div className="flex rounded-full bg-slate-100 p-0.5 text-xs" role="tablist">
+                {LIST_FILTERS.map((f) => (
+                  <button
+                    key={f.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={filter === f.value}
+                    onClick={() => setFilter(f.value)}
+                    className={`rounded-full px-2.5 py-0.5 transition-colors ${
+                      filter === f.value
+                        ? 'bg-white font-medium text-slate-900 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    {f.label}{' '}
+                    <span className="text-slate-400">
+                      {list.data?.filter((j) => !f.value || j.dataset === f.value).length ?? 0}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            }
+          >
             {list.isLoading ? (
               <Loading />
-            ) : !list.data?.length ? (
-              <Empty>No imports yet.</Empty>
+            ) : !shown.length ? (
+              <Empty>{list.data?.length ? 'No imports of this kind yet.' : 'No imports yet.'}</Empty>
             ) : (
               <ul className="-m-4 divide-y divide-slate-100">
-                {list.data.map((j) => (
+                {shown.map((j) => (
                   <li key={j.id}>
                     <Link
                       to={`/imports/${j.id}`}
@@ -66,7 +108,10 @@ export function ImportsPage() {
                           {formatTime(j.created_at)}
                         </div>
                       </div>
-                      <StatusBadge status={j.status} />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <SourceBadge source={j.source} />
+                        <StatusBadge status={j.status} />
+                      </div>
                     </Link>
                   </li>
                 ))}

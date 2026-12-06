@@ -159,7 +159,7 @@ export function Layout() {
           <Outlet />
         </main>
       </div>
-      <OrchestrationPanel />
+      <OrchestrationPanel navCollapsed={collapsed} />
     </div>
   );
 }

@@ -7,7 +7,7 @@ import {
   Badge,
   Button,
   Card,
-  Confidence,
+  ConfidenceScore,
   Empty,
   ErrorBox,
   Field,
@@ -21,6 +21,7 @@ import { usePanel } from '../lib/panel';
 import { useReviewer } from '../lib/reviewer';
 import { Attachments } from '../components/Attachments';
 import { Combobox } from '../components/Combobox';
+import { ReprocessButton } from '../components/ReprocessButton';
 
 const TABS = [
   { key: '', label: 'All' },
@@ -93,17 +94,21 @@ export function InboxPage() {
                 <li key={m.id}>
                   <Link
                     to={`/inbox/${m.id}`}
-                    className={`block px-4 py-2.5 hover:bg-slate-50 ${String(m.id) === emailId ? 'bg-blue-50' : ''}`}
+                    className={`block px-4 py-2.5 hover:bg-slate-50 ${String(m.id) === emailId ? 'bg-blue-50' : ''} ${
+                      m.label === 'other' && (tab === '' || tab === 'other') ? 'opacity-50 grayscale' : ''
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium">{m.from_name || m.from_address}</span>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-sm font-medium">{m.from_name || m.from_address}</span>
+                        <ConfidenceScore value={m.confidence} threshold={list.data.threshold} />
+                      </div>
                       <span className="shrink-0 text-xs text-slate-400">{relativeTime(m.received_at)}</span>
                     </div>
                     <div className="truncate text-sm text-slate-600">{m.subject || '(no subject)'}</div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
                       <StatusBadge status={m.label ?? 'received'} />
                       {m.method && <Badge>{m.method}</Badge>}
-                      <Confidence value={m.confidence} threshold={list.data.threshold} />
                       {m.review_reason && <Badge tone="amber">{humanize(m.review_reason)}</Badge>}
                       {m.thread_ref && <Badge tone="violet">{m.thread_ref}</Badge>}
                       {m.has_attachments && <Badge>📎</Badge>}
@@ -149,11 +154,14 @@ function EmailDetail({ id }: { id: number }) {
       <Card
         title={m.subject || '(no subject)'}
         actions={
-          m.thread_ref && m.thread_ref !== 'inbox' ? (
-            <Link className="text-xs text-blue-600 hover:underline" to={`/rfps/${m.thread_ref}`}>
-              Open {m.thread_ref} →
-            </Link>
-          ) : null
+          <span className="flex items-center gap-3">
+            {m.reprocess && <ReprocessButton emailId={m.id} reprocess={m.reprocess} />}
+            {m.thread_ref && m.thread_ref !== 'inbox' && (
+              <Link className="text-xs text-blue-600 hover:underline" to={`/rfps/${m.thread_ref}`}>
+                Open {m.thread_ref} →
+              </Link>
+            )}
+          </span>
         }
       >
         <dl className="mb-3 grid grid-cols-[90px_1fr] gap-x-3 gap-y-1 text-sm">
@@ -193,7 +201,7 @@ function EmailDetail({ id }: { id: number }) {
                 <StatusBadge status={t.label} />
                 <Badge>{t.method}</Badge>
                 {t.rule && <Badge>rule: {t.rule}</Badge>}
-                <Confidence value={t.confidence} threshold={t.threshold_used} />
+                <ConfidenceScore value={t.confidence} threshold={t.threshold_used} />
                 {t.linked_reference && <Badge tone="violet">{t.linked_reference}</Badge>}
                 <span className="text-xs text-slate-400">
                   by {t.decided_by} · {formatTime(t.created_at)} {t.is_current ? '' : '(superseded)'}

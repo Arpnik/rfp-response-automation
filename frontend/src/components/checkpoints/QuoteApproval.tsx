@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { money, serviceLabel } from '../../lib/format';
+import { money, priceError, serviceLabel } from '../../lib/format';
 import { Badge, Button, inputCls } from '../ui';
 import { Actions, ConfirmButton, EmailEditor, Notes, type CheckpointProps } from './common';
 import { useDecide } from './useDecide';
@@ -36,6 +36,8 @@ export function QuoteApproval({ cp }: CheckpointProps) {
     }),
   );
   const priceEdits = Object.keys(changedPrices).length > 0;
+  const errors = Object.fromEntries(Object.entries(prices).map(([id, v]) => [id, priceError(v)]));
+  const invalid = p.lanes.filter((l) => errors[l.lane_id]);
   const textEdited = subject !== p.subject || body !== p.body;
 
   return (
@@ -88,13 +90,18 @@ export function QuoteApproval({ cp }: CheckpointProps) {
                 <td>
                   {l.quoted && (
                     <input
-                      className={`${inputCls} w-28 py-0.5`}
+                      className={`${inputCls} w-28 py-0.5 ${errors[l.lane_id] ? 'border-red-500 ring-1 ring-red-500' : ''}`}
                       type="number"
-                      min="0"
+                      min="0.01"
+                      step="any"
+                      aria-invalid={!!errors[l.lane_id]}
                       placeholder={money(l.price_per_ton, l.currency ?? 'USD')}
                       value={prices[l.lane_id] ?? l.price_per_ton ?? ''}
                       onChange={(e) => setPrices((x) => ({ ...x, [l.lane_id]: e.target.value }))}
                     />
+                  )}
+                  {errors[l.lane_id] && (
+                    <div className="mt-0.5 font-medium text-red-600">⚠ {errors[l.lane_id]}</div>
                   )}
                 </td>
               </tr>
@@ -104,11 +111,18 @@ export function QuoteApproval({ cp }: CheckpointProps) {
       </div>
       <EmailEditor subject={subject} body={body} onSubject={setSubject} onBody={setBody} />
       <Notes value={notes} onChange={setNotes} />
+      {invalid.length > 0 && (
+        <p className="text-xs font-medium text-red-600">
+          Fix the invalid price on {invalid.map((l) => l.lane_reference).join(', ')}: it must be greater than
+          0. Nothing can be approved or sent until then.
+        </p>
+      )}
       <Actions error={decide.error}>
         {priceEdits ? (
           <Button
             variant="primary"
             busy={decide.isPending}
+            disabled={invalid.length > 0}
             onClick={() =>
               decide.mutate({
                 status: 'edited',
@@ -123,6 +137,7 @@ export function QuoteApproval({ cp }: CheckpointProps) {
           <Button
             variant="primary"
             busy={decide.isPending}
+            disabled={invalid.length > 0}
             onClick={() =>
               decide.mutate({
                 status: textEdited ? 'edited' : 'approved',
@@ -135,7 +150,7 @@ export function QuoteApproval({ cp }: CheckpointProps) {
           </Button>
         )}
         <Button
-          disabled={priceEdits}
+          disabled={priceEdits || invalid.length > 0}
           onClick={() => decide.mutate({ status: 'edited', decision: { action: 'redraft' }, notes })}
         >
           Redraft

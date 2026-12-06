@@ -120,6 +120,11 @@ export interface InboxItem {
   dmarc: string | null;
   spam_verdict: string | null;
   thread_ref: string | null;
+  /** Current label, and whether the workflow has read it (a reply can then be reprocessed). */
+  label: string | null;
+  processed: boolean;
+  /** Set for received pricing and shipper replies. */
+  reprocess: ReprocessView | null;
   attachments: Attachment[];
   triage: TriageView[];
   open_review_reasons: string[];
@@ -298,6 +303,7 @@ export interface LaneDetail {
 export interface RoutingSettings {
   priority: string;
   max_legs: number;
+  auto_approve_route_plan: boolean;
   options: { value: string; label: string; enabled: boolean }[];
   changed_by: string | null;
   changed_at: string | null;
@@ -365,6 +371,17 @@ export interface RfpProgress {
   stages: ProgressStage[];
   nodes: ProgressNode[];
   edges: ProgressEdge[];
+  /** How a finished run ended: who decided and why. */
+  end?: EndView | null;
+}
+
+export interface EndView {
+  verdict: 'approved' | 'rejected' | 'closed';
+  label: string;
+  title: string;
+  by: string | null;
+  reason: string | null;
+  at: string | null;
 }
 
 export interface Attachment {
@@ -401,4 +418,29 @@ export interface TransitTables {
   tables: TransitTable[];
   flights_in_graph: number;
   valid_tables: number;
+}
+
+export interface RfpEmail {
+  id: number;
+  direction: 'inbound' | 'outbound';
+  kind: 'rfp' | 'pricing_request' | 'pricing_reply' | 'to_shipper' | 'shipper_reply' | 'other';
+  from_address: string;
+  from_name: string | null;
+  to_address: string;
+  subject: string;
+  body_text: string;
+  at: string | null;
+  /** Lanes the email names or priced; empty means it concerns the whole RFP. */
+  lane_refs: string[];
+  attachments: Attachment[];
+  /** The workflow has read it; a reply can then be reprocessed. */
+  processed: boolean;
+  /** Set for received pricing and shipper replies. */
+  reprocess: ReprocessView | null;
+}
+
+/** Whether a reply can be read again now, and if not, why. */
+export interface ReprocessView {
+  allowed: boolean;
+  reason: string | null;
 }

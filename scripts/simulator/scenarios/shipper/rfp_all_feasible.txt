@@ -1,0 +1,13 @@
+description: RFP where every lane routes cleanly with standard cargo (with auto mode on, no route approval stop)
+from: shipper
+needs: none
+subject: RFQ: 4 standard lanes
+attachment: rfp_sample rows=8,15,22,29
+---
+Hi,
+
+Please quote these four lanes. It is all standard general cargo, nothing special.
+
+Thanks,
+Maya Chen
+Acme Shipping

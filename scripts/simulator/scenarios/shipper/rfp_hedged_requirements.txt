@@ -1,0 +1,13 @@
+description: RFP whose requirements are hedged or contradictory (requirement confirmation asks a person, nothing guessed)
+from: shipper
+needs: none
+subject: RFQ: three lanes, handling details pending
+attachment: rfp_custom preset=hedged_requirements
+---
+Hi,
+
+Lanes attached. Some handling details are still open on our side; see the notes per lane.
+
+Thanks,
+Maya Chen
+Acme Shipping

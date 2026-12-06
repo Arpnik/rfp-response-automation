@@ -47,6 +47,19 @@ def find_references(*texts: str | None) -> list[str]:
     return list(seen)
 
 
+def mentions_reference(ref: str, *texts: str | None) -> bool:
+    """True if a known reference is written in the texts, allowing how people retype it: any case, spaces
+    around the dash, another dash character, or no dash ("PRP - 3dp4", "PRP–3DP4", "PRP3DP4" all count).
+
+    Only for checking one *known* code. Finding unknown codes stays strict (REF_RE), so ordinary text like
+    "RFP - Team update" is never mistaken for a reference.
+    """
+    parts = ref.upper().split("-")
+    sep = r"\s*[-\u2010-\u2015_]?\s*"
+    pattern = re.compile(r"(?<![A-Z0-9])" + sep.join(map(re.escape, parts)) + r"(?![A-Z0-9])", re.I)
+    return any(pattern.search(t or "") for t in texts)
+
+
 def footer(ref: str) -> str:
     return (
         f"\n\n--\nReference: {ref}\n"

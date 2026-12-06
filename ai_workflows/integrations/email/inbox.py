@@ -3,7 +3,7 @@
 import logging
 from pathlib import Path
 
-from sqlmodel import select
+from sqlmodel import col, select
 
 from ai_workflows.graphs.runner import WorkflowRunner
 from ai_workflows.nodes.triage_email import save_triage, thread_for_refs, to_domain, triage_email
@@ -16,7 +16,7 @@ from ai_workflows.tools.imports.service import create_import, store_file
 from ai_workflows.tools.references.codes import new_rfp_ref
 from ai_workflows.tools.triage.pipeline import TriageOutcome
 from ai_workflows.tools.triage.rules import find_lane_table
-from models.db.tables import EmailAttachment, EmailMessage, ReviewItem, Rfp
+from models.db.tables import EmailAttachment, EmailMessage, Proposal, ReviewItem, Rfp
 from models.domain.email import InboundEmail
 from models.domain.enums import (
     Actor,
@@ -24,6 +24,7 @@ from models.domain.enums import (
     EmailLabel,
     ImportDataset,
     ImportSource,
+    ProposalStatus,
     ReviewReason,
     ReviewStatus,
     RfpStatus,
@@ -273,3 +274,80 @@ def reopen_unlinked_review(email_id: int, reason: ReviewReason, detail: str) -> 
 def attachment_path(attachment_id: int) -> Path:
     with session_scope() as s:
         return Path(one(s, EmailAttachment, attachment_id).stored_path)
+
+
+class ReprocessRefused(ValueError):
+    """The email can't be read again now; the message says why and what to do instead."""
+
+
+def reprocess_blocker(email_id: int, runner: WorkflowRunner) -> str | None:
+    """Why this reply can't be reprocessed right now, or None if it can. Changes nothing (for the UI)."""
+    try:
+        check_reprocess(email_id, runner)
+    except ReprocessRefused as e:
+        return str(e)
+    return None
+
+
+def reprocess_email(email_id: int, reviewer: str, runner: WorkflowRunner) -> tuple[str, str, bool]:
+    """Queue an already-handled pricing or shipper reply to be read again, with the current prompts."""
+    rfp_ref, label, runs_now = check_reprocess(email_id, runner)
+    with session_scope() as s:
+        one(s, EmailMessage, email_id).processed = False
+    record_step(
+        "triage_email",
+        "human_reprocess",
+        actor=Actor.HUMAN,
+        source_ref=f"human:{reviewer}",
+        thread_ref=rfp_ref,
+        email_message_id=email_id,
+        reasoning=f"{reviewer} asked for this {label.replace('_', ' ')} to be read again.",
+    )
+    return rfp_ref, label, runs_now
+
+
+def check_reprocess(email_id: int, runner: WorkflowRunner) -> tuple[str, str, bool]:
+    """Returns (rfp_ref, label, runs_now) if the reply may be read again.
+
+    Raises ReprocessRefused when re-reading could do harm: new-RFP emails (a second RFP), replies to a
+    proposal that is already decided, pricing replies after the run stopped waiting for prices, and an
+    email the run is still holding at a checkpoint (finishing that checkpoint would mark it handled again
+    and the re-read would be lost).
+    """
+    with session_scope() as s:
+        row = one(s, EmailMessage, email_id)
+        label, rfp_ref, processed = row.current_label, row.thread_ref, row.processed
+        if row.direction != EmailDirection.INBOUND:
+            raise ReprocessRefused("Only received emails can be reprocessed.")
+        if label not in (EmailLabel.PRICING_REPLY, EmailLabel.SHIPPER_REPLY):
+            raise ReprocessRefused(
+                "Only pricing and shipper replies can be reprocessed. To read this email differently, relabel it."
+            )
+        if not rfp_ref:
+            raise ReprocessRefused("This reply is not linked to an RFP yet; relabel it with a reference first.")
+        rfp = s.exec(select(Rfp).where(Rfp.rfp_ref == rfp_ref)).one()
+        proposal = s.exec(select(Proposal).where(Proposal.rfp_id == rfp.id).order_by(col(Proposal.id).desc())).first()
+        proposal_status = proposal.status if proposal else None
+    if not runner.status(rfp_ref).get("started") or runner.status(rfp_ref).get("finished"):
+        raise ReprocessRefused(f"The workflow for {rfp_ref} has finished, so there is nothing to feed this reply to.")
+    waiting = {w.get("waiting") for w in runner.waiting_for(rfp_ref)}
+    state = runner.values(rfp_ref)
+    if label == EmailLabel.SHIPPER_REPLY:
+        if proposal_status != ProposalStatus.SENT:
+            raise ReprocessRefused(
+                f"The proposal is {proposal_status or 'not sent yet'}; "
+                "only a reply to an open proposal can be read again."
+            )
+    elif label not in waiting:
+        raise ReprocessRefused(
+            "The workflow is no longer waiting for prices. Change prices in the pricing review instead."
+        )
+    held = email_id in (state.get("pending_shipper_email_id"), state.get("pending_pricing_email_id"))
+    if held and label not in waiting:
+        raise ReprocessRefused(
+            "The workflow is still handling this email at a checkpoint. Finish that checkpoint first "
+            "(e.g. Skip the clarification), then reprocess."
+        )
+    if not processed:
+        raise ReprocessRefused("This email is already waiting to be read; nothing to do.")
+    return rfp_ref, label, label in waiting

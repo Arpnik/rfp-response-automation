@@ -170,6 +170,22 @@ def _apply_overrides(state: RfpWorkflowState, decision: dict, payload: dict) -> 
     )
 
 
+def _auto_approve_route_plan(state: RfpWorkflowState, lanes: list[dict]) -> dict:
+    """Auto mode: every lane is cleanly routed, so the plan goes ahead without waiting for a person."""
+    record_step(
+        "route_plan_approval",
+        "auto_approve",
+        source_ref="setting:auto_approve_route_plan",
+        thread_ref=state.rfp_ref,
+        reasoning=(
+            f"Auto mode is on and all {len(lanes)} lane(s) have a route meeting every requested service and the "
+            "maximum transit time, so the route plan was approved without a human review."
+        ),
+        output={"routes": {str(x["lane_id"]): x["route_id"] for x in lanes}},
+    )
+    return {"branch": "next", "selected_route_ids": {str(x["lane_id"]): x["route_id"] for x in lanes}}
+
+
 def route_plan_approval(state: RfpWorkflowState) -> dict:
     """CHECKPOINT 1. Approve, edit a route, decline a lane, or re-plan after changing routing settings."""
     payload = resuming(state, CheckpointType.ROUTE_PLAN_APPROVAL)
@@ -177,8 +193,16 @@ def route_plan_approval(state: RfpWorkflowState) -> dict:
         with session_scope() as s:
             settings = routing_settings(s)
             lanes = []
+            clean = True  # every lane routed by the agent, meeting all its services and its deadline
             for ln in lanes_for(s, state.rfp_id):
                 sel = next((r for r in routes_for(s, ln.id) if r.selected), None)
+                clean = clean and (
+                    ln.status == LaneStatus.ROUTED
+                    and sel is not None
+                    and sel.chosen_by == "agent"
+                    and not sel.services_unmet
+                    and sel.within_max_transit
+                )
                 lanes.append(
                     {
                         "lane_id": ln.id,
@@ -195,6 +219,8 @@ def route_plan_approval(state: RfpWorkflowState) -> dict:
                     }
                 )
         payload = {"lanes": lanes, "priority": settings.priority.value, "max_legs": settings.max_legs}
+        if settings.auto_approve_route_plan and clean and lanes:
+            return _auto_approve_route_plan(state, lanes)
     routed = sum(1 for x in payload["lanes"] if x["route_id"])
     decision = wait_for_human(
         state,

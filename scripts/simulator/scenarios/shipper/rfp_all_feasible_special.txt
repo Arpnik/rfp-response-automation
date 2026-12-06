@@ -1,0 +1,14 @@
+description: RFP where every lane is feasible and needs special handling (DG, oversized, high value, 2-8C, fragile)
+from: shipper
+needs: none
+subject: RFQ: special handling lanes
+attachment: rfp_sample rows=2,25,73,96,97
+---
+Hi,
+
+Please quote the attached lanes. Each one needs special handling, described in the last column,
+on every leg including connections.
+
+Thanks,
+Maya Chen
+Acme Shipping

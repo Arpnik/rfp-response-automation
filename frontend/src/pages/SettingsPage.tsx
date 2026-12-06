@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import type { RoutingSettings, TransitTable } from '../api/types';
-import { Badge, Button, Card, Empty, ErrorBox, Field, Loading } from '../components/ui';
+import { Badge, Button, Card, Empty, ErrorBox, Field, InfoTip, Loading, Toggle } from '../components/ui';
 import { formatTime } from '../lib/format';
 import { usePanel } from '../lib/panel';
 import { useReviewer } from '../lib/reviewer';
@@ -16,7 +16,10 @@ export function SettingsPage() {
   const config = useQuery({ queryKey: ['config'], queryFn: api.config });
   return (
     <div className="max-w-3xl space-y-4">
-      <h1 className="text-lg font-semibold">Settings</h1>
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-lg font-semibold">Settings</h1>
+        {q.data && <AutoModeToggle current={q.data} />}
+      </div>
       {q.data ? <RoutingForm key={q.data.changed_at ?? 'x'} current={q.data} /> : <Loading />}
       <TransitTablesCard />
       {config.data && (
@@ -27,7 +30,7 @@ export function SettingsPage() {
               {config.data.model} · effort {config.data.effort}{' '}
               {!config.data.llm_configured && <Badge tone="red">ANTHROPIC_API_KEY missing</Badge>}
             </dd>
-            <dt className="text-slate-500">Auto-use confidence threshold</dt>
+            <dt className="text-slate-500">LLM confidence threshold</dt>
             <dd>{config.data.threshold.toFixed(2)}</dd>
             <dt className="text-slate-500">App mailbox</dt>
             <dd>{config.data.app_email ?? <Badge tone="amber">not set</Badge>}</dd>
@@ -36,12 +39,53 @@ export function SettingsPage() {
             <dt className="text-slate-500">Email polling</dt>
             <dd>every {config.data.poll_seconds}s</dd>
             <dt className="text-slate-500">Langfuse</dt>
-            <dd>{config.data.langfuse_host ?? 'off'}</dd>
+            <dd>{config.data.langfuse_host ? 'on' : 'off'}</dd>
             <dt className="text-slate-500">Simulator email injection</dt>
             <dd>{config.data.dev_email_injection ? 'on (dev)' : 'off'}</dd>
           </dl>
         </Card>
       )}
+    </div>
+  );
+}
+
+/** Auto mode switch in the page header: saves as soon as it is flipped (the routing form keeps its own Save). */
+function AutoModeToggle({ current }: { current: RoutingSettings }) {
+  const { reviewer } = useReviewer();
+  const qc = useQueryClient();
+  const m = useMutation({
+    mutationFn: (on: boolean) =>
+      api.saveSettings({
+        priority: current.priority,
+        max_legs: current.max_legs,
+        auto_approve_route_plan: on,
+        changed_by: reviewer,
+      }),
+    onSuccess: (d) => qc.setQueryData(['settings'], d),
+  });
+  const on = m.isPending ? !!m.variables : current.auto_approve_route_plan;
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div className="flex items-center gap-2 text-sm">
+        <InfoTip label="What auto mode does">
+          <b className="text-white">Auto mode</b> approves the route plan for you when every lane gets a route
+          that meets all its requested services and its maximum transit time.
+          <br />
+          <br />
+          It never skips anything uncertain: low LLM confidence, an unclear or invalid price, a lane with no
+          full route, or a new shipper still wait for a person. Every email to the shipper (quote, answers,
+          clarifications, kickoff invite) always needs approval.
+          <br />
+          <br />
+          Each automatic approval is logged as an <i>auto_approve</i> step.
+        </InfoTip>
+        <span className="font-medium text-slate-700">Auto mode</span>
+        <Toggle checked={on} onChange={(v) => m.mutate(v)} label="Auto mode" disabled={m.isPending} />
+        <span className={`w-7 text-xs font-medium ${on ? 'text-emerald-600' : 'text-slate-400'}`}>
+          {on ? 'On' : 'Off'}
+        </span>
+      </div>
+      <ErrorBox error={m.error} />
     </div>
   );
 }

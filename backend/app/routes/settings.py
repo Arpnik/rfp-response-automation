@@ -7,6 +7,7 @@ files and invalidating / re-validating one (design §7.5).
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import Integer, cast
 from sqlmodel import Session, col, func, select
 
 from ai_workflows.integrations.email.config import EmailConfigError, mail_server
@@ -21,7 +22,12 @@ from models.api.request.transit_table_action import TransitTableActionRequest
 from models.api.response.route_priority import PriorityOption, RoutePrioritySettingResponse
 from models.api.response.transit_table import TransitTableResponse, TransitTablesResponse
 from models.config.settings import REPO_ROOT, get_settings
-from models.config.user_settings import MAX_LEGS_KEY, ROUTE_PRIORITY_KEY, ROUTE_PRIORITY_LABELS
+from models.config.user_settings import (
+    AUTO_APPROVE_ROUTE_PLAN_KEY,
+    MAX_LEGS_KEY,
+    ROUTE_PRIORITY_KEY,
+    ROUTE_PRIORITY_LABELS,
+)
 from models.db.tables import AgentStepRow, Flight, ImportJob, UserSetting
 from models.domain.enums import Actor, RoutePriority
 
@@ -33,13 +39,14 @@ def _view(s: Session) -> RoutePrioritySettingResponse:
     last = get_setting(s, ROUTE_PRIORITY_KEY)
     history = s.exec(
         select(UserSetting)
-        .where(col(UserSetting.key).in_([ROUTE_PRIORITY_KEY, MAX_LEGS_KEY]))
+        .where(col(UserSetting.key).in_([ROUTE_PRIORITY_KEY, MAX_LEGS_KEY, AUTO_APPROVE_ROUTE_PLAN_KEY]))
         .order_by(col(UserSetting.id).desc())
         .limit(20)
     ).all()
     return RoutePrioritySettingResponse(
         priority=current.priority,
         max_legs=current.max_legs,
+        auto_approve_route_plan=current.auto_approve_route_plan,
         options=[
             PriorityOption(value=p.value, label=ROUTE_PRIORITY_LABELS[p], enabled=p != RoutePriority.LOWEST_COST)
             for p in RoutePriority
@@ -69,6 +76,9 @@ def put_route_priority(
         set_setting(s, ROUTE_PRIORITY_KEY, req.priority.value, req.changed_by)
     if req.max_legs != current.max_legs:
         set_setting(s, MAX_LEGS_KEY, str(req.max_legs), req.changed_by)
+    auto = current.auto_approve_route_plan if req.auto_approve_route_plan is None else req.auto_approve_route_plan
+    if auto != current.auto_approve_route_plan:
+        set_setting(s, AUTO_APPROVE_ROUTE_PLAN_KEY, "true" if auto else "false", req.changed_by)
     s.commit()
     record_step(
         "settings",
@@ -76,8 +86,8 @@ def put_route_priority(
         actor=Actor.HUMAN,
         source_ref=f"human:{req.changed_by}",
         thread_ref="inbox",
-        reasoning=f"{req.changed_by} set route priority to '{req.priority.value}' and max "
-        f"legs to {req.max_legs}. Applies to the next route planning.",
+        reasoning=f"{req.changed_by} set route priority to '{req.priority.value}', max "
+        f"legs to {req.max_legs}, and auto mode {'on' if auto else 'off'}. Applies to the next route planning.",
     )
     return _view(s)
 
@@ -87,8 +97,9 @@ TABLE_ACTIONS = ("transit_table_invalidated", "transit_table_validated")
 
 def _transit_tables(s: Session) -> TransitTablesResponse:
     graph = current_graph()
+    # Postgres has no max(boolean), so count a file as valid when any of its flights is active (max of 0/1).
     counts = s.exec(
-        select(Flight.import_job_id, func.count(col(Flight.id)), func.max(Flight.active)).group_by(
+        select(Flight.import_job_id, func.count(col(Flight.id)), func.max(cast(col(Flight.active), Integer))).group_by(
             col(Flight.import_job_id)
         )
     ).all()

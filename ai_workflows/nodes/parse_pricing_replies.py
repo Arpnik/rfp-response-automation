@@ -10,7 +10,7 @@ from sqlmodel import select
 
 from ai_workflows.llm.client import structured_call
 from ai_workflows.nodes._common import mark_processed, wait_for_human
-from ai_workflows.nodes._pricing import priceable_lanes, pricing_status
+from ai_workflows.nodes._pricing import price_problem, priceable_lanes, pricing_status
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import need, one, pricing_request_for
@@ -34,6 +34,10 @@ def save_price(
     confidence: float | None,
     email_id: int | None,
 ) -> None:
+    # Never store 0 or a negative price as usable: keep it, flagged unclear, so a person sees the error.
+    problem = price_problem(price) if price is not None else None
+    if problem:
+        unclear, reason = True, f"Invalid price: {problem}" + (f" {reason}" if reason else "")
     with session_scope() as s:
         req = need(pricing_request_for(s, lane_id), f"pricing request for lane {lane_id}")
         for old in s.exec(

@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { api } from '../../api/client';
 import type { RfpDetail } from '../../api/types';
 import { formatTime } from '../../lib/format';
+import { ReprocessLatestReply } from '../ReprocessButton';
 import { Card, ErrorBox, Loading } from '../ui';
 import { FlowChart, type FlowStart } from './FlowChart';
 import { StageDrawer } from './StageDrawer';
@@ -81,6 +82,13 @@ export function RfpProgressCard({ detail }: { detail: RfpDetail }) {
           ) : (
             <StagePipeline stages={p.stages} current={p.current_stage} onSelect={setOpen} />
           )}
+          {/* While the run is at an email stage, the latest reply it read can be read again from here. */}
+          {!p.finished && (p.current_stage === 'pricing' || p.current_stage === 'shipper_reply') && (
+            <ReprocessLatestReply
+              rfpRef={ref}
+              kind={p.current_stage === 'pricing' ? 'pricing_reply' : 'shipper_reply'}
+            />
+          )}
         </div>
       )}
       {p && stage && <StageDrawer stage={stage} progress={p} detail={detail} onClose={() => setOpen(null)} />}
@@ -104,7 +112,15 @@ function Legend() {
           {STATUS_LOOK[s].label}
         </span>
       ))}
-      <span className="text-slate-500">· click a stage for steps, reasons, errors and actions</span>
+      <span className="ml-auto flex items-center gap-1.5 text-slate-500">
+        <span
+          aria-hidden
+          className="flex h-3.5 w-3.5 items-center justify-center rounded-full border border-slate-400 font-serif text-[9px] leading-none font-bold italic"
+        >
+          i
+        </span>
+        Click a stage for steps, reasons, errors and actions
+      </span>
     </div>
   );
 }

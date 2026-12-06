@@ -18,6 +18,8 @@ import {
   StatusBadge,
 } from '../components/ui';
 import { DecisionTrail } from '../components/DecisionTrail';
+import { RfpEmails } from '../components/RfpEmails';
+import { Timeline } from '../components/Timeline';
 import { RfpProgressCard } from '../components/progress/RfpProgressCard';
 import { WaitingOn } from '../components/WaitingOn';
 import { formatTime, humanize, money, serviceLabel, toLocalInput } from '../lib/format';
@@ -194,14 +196,14 @@ function LanesCard({ d, selected }: { d: RfpDetail; selected: string | null }) {
       ) : (
         <div className="-m-4 overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-100 text-xs text-slate-500">
+            <thead className="border-b border-slate-100 text-xs whitespace-nowrap text-slate-500">
               <tr>
                 <th className="px-4 py-2">Lane</th>
-                <th>Tons</th>
-                <th>Services</th>
-                <th>Route</th>
-                <th>Days</th>
-                <th className="text-right">Price / t</th>
+                <th className="pr-3">Tons</th>
+                <th className="pr-3">Services</th>
+                <th className="pr-3">Route</th>
+                <th className="pr-3">Days</th>
+                <th className="min-w-[110px] pr-3 text-right">Price / ton</th>
                 <th className="px-4">Status</th>
               </tr>
             </thead>
@@ -232,7 +234,7 @@ function LanesCard({ d, selected }: { d: RfpDetail; selected: string | null }) {
                   <td className="text-xs">
                     {l.transit_days ?? '—'} / {l.max_transit_days}
                   </td>
-                  <td className="text-right">
+                  <td className="pr-3 text-right whitespace-nowrap">
                     {l.price_state === 'unclear' ? (
                       <Badge tone="amber">unclear</Badge>
                     ) : (
@@ -331,6 +333,20 @@ function LaneDrawer({ rfpRef, laneRef }: { rfpRef: string; laneRef: string }) {
           </ul>
         </div>
       )}
+      <div className="grid gap-3 lg:grid-cols-2">
+        <div>
+          <div className="mb-1 text-xs font-medium text-slate-500">
+            Agent steps for this lane (newest first)
+          </div>
+          <div className="max-h-96 overflow-y-auto">
+            <Timeline filter={{ thread_ref: rfpRef, lane_ref: laneRef }} compact newestFirst />
+          </div>
+        </div>
+        <div>
+          <div className="mb-1 text-xs font-medium text-slate-500">Emails (this lane and the whole RFP)</div>
+          <RfpEmails rfpRef={rfpRef} laneRef={laneRef} />
+        </div>
+      </div>
     </div>
   );
 }

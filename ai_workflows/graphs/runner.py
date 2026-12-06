@@ -131,6 +131,13 @@ class WorkflowRunner:
         snap = self.graph.get_state(self._config(rfp_ref))
         return [i.value for i in (snap.interrupts if snap else [])]
 
+    def values(self, rfp_ref: str) -> dict[str, Any]:
+        """The run's current state (empty if it never started)."""
+        snap = self.graph.get_state(self._config(rfp_ref))
+        if snap is None or not snap.values:
+            return {}
+        return snap.values if isinstance(snap.values, dict) else snap.values.model_dump()
+
     def status(self, rfp_ref: str) -> dict[str, Any]:
         snap = self.graph.get_state(self._config(rfp_ref))
         if snap is None or not snap.values:

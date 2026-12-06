@@ -6,6 +6,7 @@ from models.domain.enums import RoutePriority
 
 ROUTE_PRIORITY_KEY = "route_priority"
 MAX_LEGS_KEY = "route_max_legs"
+AUTO_APPROVE_ROUTE_PLAN_KEY = "auto_approve_route_plan"
 
 DEFAULT_ROUTE_PRIORITY = RoutePriority.FEWEST_LEGS_THEN_TRANSIT
 DEFAULT_MAX_LEGS = 2  # A2; editable in the UI
@@ -14,6 +15,9 @@ DEFAULT_MAX_LEGS = 2  # A2; editable in the UI
 class RoutingSettings(BaseModel):
     priority: RoutePriority = DEFAULT_ROUTE_PRIORITY
     max_legs: int = Field(default=DEFAULT_MAX_LEGS, ge=1, le=4)
+    # Auto mode: skip route plan approval (CP1) when every lane got a route meeting all its services and its
+    # deadline. Anything uncertain, and every email to the shipper, still waits for a person.
+    auto_approve_route_plan: bool = False
 
 
 ROUTE_PRIORITY_LABELS: dict[RoutePriority, str] = {

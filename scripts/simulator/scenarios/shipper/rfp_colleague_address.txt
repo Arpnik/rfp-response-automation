@@ -1,0 +1,15 @@
+description: RFP from a new address at a known shipper's domain (shipper review suggests linking it to Acme Shipping)
+from: shipper
+address: colleague
+needs: none
+subject: RFQ from Acme Shipping logistics desk
+attachment: rfp_sample rows=15,22
+---
+Hello,
+
+I work with Maya Chen at Acme Shipping and handle our Middle East and Mexico lanes.
+Please quote the two attached lanes.
+
+Best regards,
+Sam Rivera
+Logistics Desk, Acme Shipping

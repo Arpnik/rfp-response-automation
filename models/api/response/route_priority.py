@@ -12,6 +12,7 @@ class PriorityOption(BaseModel):
 class RoutePrioritySettingResponse(BaseModel):
     priority: str
     max_legs: int
+    auto_approve_route_plan: bool
     options: list[PriorityOption]
     changed_by: str | None
     changed_at: datetime | None

@@ -49,6 +49,17 @@ class EdgeView(BaseModel):
     taken: bool = False
 
 
+class EndView(BaseModel):
+    """How a finished run ended, for the End marker: who decided and why."""
+
+    verdict: Literal["approved", "rejected", "closed"]
+    label: str  # short, for the arrow: "Accepted by Maya Chen", "Rejected by Alex"
+    title: str  # fuller, for the End box: "Rejected by Alex at Quote approval"
+    by: str | None = None
+    reason: str | None = None
+    at: datetime | None = None
+
+
 class RfpProgressResponse(BaseModel):
     rfp_ref: str
     current_stage: str | None
@@ -58,3 +69,4 @@ class RfpProgressResponse(BaseModel):
     stages: list[StageView]
     nodes: list[NodeView]
     edges: list[EdgeView]
+    end: EndView | None = None  # set once the run has finished

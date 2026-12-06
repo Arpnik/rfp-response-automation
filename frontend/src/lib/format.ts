@@ -61,3 +61,12 @@ export const toLocalInput = (iso: string) => {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+
+/** Why a typed price per ton can't be used, or null when it's fine (empty means "not entered yet"). */
+export function priceError(v: string | undefined): string | null {
+  if (v == null || v.trim() === '') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 'Not a number';
+  if (n <= 0) return 'Price must be greater than 0';
+  return null;
+}

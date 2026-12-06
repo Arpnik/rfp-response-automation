@@ -11,8 +11,9 @@ from ai_workflows.persistence.repo import lanes_for, one, proposal_for, rfp_by_r
 from ai_workflows.tools.references.codes import new_rfp_ref
 from backend.app.persistence.session import get_session
 from backend.app.services import runtime
-from backend.app.services.checkpoints import decide_checkpoint
+from backend.app.services.checkpoints import InvalidDecisionError, decide_checkpoint
 from backend.app.services.progress import rfp_progress
+from backend.app.services.rfp_emails import rfp_emails
 from backend.app.services.views import (
     checkpoint_view,
     lane_detail,
@@ -33,6 +34,7 @@ from models.api.response.lane_detail import LaneDetailResponse
 from models.api.response.proposal import ProposalResponse
 from models.api.response.rfp import RfpResponse
 from models.api.response.rfp_detail import RfpDetailResponse
+from models.api.response.rfp_emails import RfpEmailsResponse
 from models.api.response.rfp_list import RfpListResponse
 from models.api.response.rfp_progress import RfpProgressResponse
 from models.api.response.shipper_decision import ShipperDecisionResponse
@@ -137,12 +139,20 @@ def get_lane(rfp_ref: str, lane_ref: str, s: Session = Depends(get_session)) -> 
     return lane_detail(s, lane)
 
 
+@router.get("/{rfp_ref}/emails", response_model=RfpEmailsResponse)
+def get_rfp_emails(rfp_ref: str, lane_ref: str | None = None, s: Session = Depends(get_session)) -> RfpEmailsResponse:
+    """The RFP's emails, oldest first. With lane_ref: that lane's emails plus those about the whole RFP."""
+    return rfp_emails(s, _rfp(s, rfp_ref), lane_ref)
+
+
 @router.post("/{rfp_ref}/checkpoints/{checkpoint_id}/decision", response_model=CheckpointResponse)
 def checkpoint_decision(
     rfp_ref: str, checkpoint_id: int, req: CheckpointDecisionRequest, s: Session = Depends(get_session)
 ) -> CheckpointResponse:
     try:
         decide_checkpoint(rfp_ref, checkpoint_id, req.status, req.decision, req.reviewer, req.notes)
+    except InvalidDecisionError as e:
+        raise HTTPException(422, str(e)) from e
     except CheckpointError as e:
         raise HTTPException(409, str(e)) from e
     s.expire_all()

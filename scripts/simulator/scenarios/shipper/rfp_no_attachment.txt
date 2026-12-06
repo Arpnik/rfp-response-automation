@@ -1,0 +1,15 @@
+description: RFP with lanes written in the email body and no spreadsheet (no readable lane table; the RFP is closed)
+from: shipper
+needs: none
+subject: Quick quote request
+---
+Hi,
+
+Could you quote these lanes?
+
+- ORD to DXB, 9.4 tons, within 9 days, standard cargo
+- LHR to MEX, 30 tons, within 13 days, standard cargo
+
+Thanks,
+Maya Chen
+Acme Shipping

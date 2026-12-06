@@ -98,17 +98,25 @@ export function StepRow({
       <button onClick={() => setOpen(!open)} className="flex w-full items-start gap-2 px-2.5 py-2 text-left">
         <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${ACTOR_DOT[step.actor]}`} title={step.actor} />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-slate-800">{humanize(step.node)}</span>
-            <span className="text-slate-500">· {step.action}</span>
-            <StatusBadge status={step.status} />
-            {attention && step.status === 'waiting_for_human' && <Badge tone="amber">Needs you</Badge>}
-            {step.model && <Badge tone="blue">LLM</Badge>}
-            <Confidence value={step.confidence} threshold={step.threshold} />
+          <div className="flex items-start gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-slate-800">{humanize(step.node)}</span>
+              <span className="text-slate-500">· {step.action}</span>
+              <StatusBadge status={step.status} />
+              {attention && step.status === 'waiting_for_human' && <Badge tone="amber">Needs you</Badge>}
+              {step.model && <Badge tone="blue">LLM</Badge>}
+              <Confidence value={step.confidence} threshold={step.threshold} />
+            </div>
+            <time
+              dateTime={step.created_at ?? undefined}
+              title={relativeTime(step.created_at)}
+              className="shrink-0 pt-0.5 text-[11px] whitespace-nowrap text-slate-400 tabular-nums"
+            >
+              {formatTime(step.created_at)}
+            </time>
           </div>
           <div className={`mt-0.5 text-slate-600 ${open ? '' : 'line-clamp-2'}`}>{step.reasoning}</div>
           <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-slate-400">
-            <span title={formatTime(step.created_at)}>{relativeTime(step.created_at)}</span>
             {!compact && step.thread_ref && step.thread_ref !== 'inbox' && (
               <Link
                 onClick={(e) => e.stopPropagation()}

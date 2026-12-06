@@ -2,15 +2,37 @@
 
 from typing import Any
 
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from ai_workflows.graphs.decisions import CheckpointError, record_decision
+from ai_workflows.nodes._pricing import price_problem
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import one
 from backend.app.services import runtime
-from models.db.tables import Checkpoint, Rfp
+from models.db.tables import Checkpoint, Lane, Rfp
 from models.domain.enums import Actor, CheckpointStatus, CheckpointType
+
+
+class InvalidDecisionError(ValueError):
+    """The decision can't be recorded as given (for example a price of 0 or below)."""
+
+
+def manual_price_problems(s: Session, cp_type: str, decision: dict[str, Any]) -> list[str]:
+    """Prices a person typed at pricing review or quote approval: each must be a number above 0."""
+    prices = decision.get("prices") or {}
+    if cp_type == CheckpointType.PRICING_REVIEW:
+        values = {lane: (p or {}).get("price_per_ton") for lane, p in prices.items()}
+    elif cp_type == CheckpointType.QUOTE_APPROVAL:
+        values = dict(prices)
+    else:
+        return []
+    out = []
+    for lane_id, v in values.items():
+        if problem := price_problem(v):
+            lane = s.get(Lane, int(lane_id)) if str(lane_id).isdigit() else None
+            out.append(f"{lane.lane_ref if lane else f'Lane {lane_id}'}: {problem}")
+    return out
 
 
 def decide_checkpoint(
@@ -26,6 +48,8 @@ def decide_checkpoint(
         rfp = s.exec(select(Rfp).where(Rfp.rfp_ref == rfp_ref)).first()
         if cp is None or rfp is None or cp.rfp_id != rfp.id:
             raise CheckpointError("Checkpoint does not belong to this RFP.")
+        if problems := manual_price_problems(s, cp.type, decision):
+            raise InvalidDecisionError("Invalid price(s): " + " ".join(problems))
     record_decision(checkpoint_id, status, decision, reviewer, notes)
     record_step(
         "api",

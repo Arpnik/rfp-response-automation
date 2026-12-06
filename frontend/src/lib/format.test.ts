@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentStep } from '../api/types';
-import { confidenceTone, humanize, mergeStep, relativeTime } from './format';
+import { confidenceTone, humanize, mergeStep, priceError, relativeTime } from './format';
 
 const step = (id: number, action = 'a'): AgentStep =>
   ({
@@ -36,5 +36,19 @@ describe('format helpers', () => {
     const now = new Date('2026-12-05T12:00:00Z');
     expect(relativeTime('2026-12-05T11:59:30Z', now)).toBe('30s ago');
     expect(relativeTime('2026-12-03T12:00:00Z', now)).toBe('2d ago');
+  });
+});
+
+describe('priceError', () => {
+  it('accepts positive prices and treats empty as not entered yet', () => {
+    expect(priceError('1240')).toBeNull();
+    expect(priceError('0.5')).toBeNull();
+    expect(priceError('')).toBeNull();
+    expect(priceError(undefined)).toBeNull();
+  });
+  it('rejects zero, negative and non-numeric prices', () => {
+    expect(priceError('0')).toMatch(/greater than 0/);
+    expect(priceError('-10')).toMatch(/greater than 0/);
+    expect(priceError('abc')).toBe('Not a number');
   });
 });

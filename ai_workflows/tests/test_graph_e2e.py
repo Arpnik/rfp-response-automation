@@ -232,3 +232,287 @@ def test_no_transit_table_waits_for_upload(sqlite_db):
     load_transit_table(job.id)
     decide(runner, cp.id, CheckpointStatus.APPROVED, {"uploaded_import_id": job.id}, "system")
     assert pending(sqlite_db, rfp.id, "route_plan_approval") is not None
+
+
+def _auto_mode(on: bool) -> None:
+    from ai_workflows.persistence.db import session_scope
+    from ai_workflows.persistence.repo import set_setting
+    from models.config.user_settings import AUTO_APPROVE_ROUTE_PLAN_KEY
+
+    with session_scope() as s:
+        set_setting(s, AUTO_APPROVE_ROUTE_PLAN_KEY, "true" if on else "false", "alex")
+
+
+def test_auto_mode_skips_route_plan_when_every_lane_is_clean(world):
+    from backend.app.services.rfp_emails import rfp_emails
+
+    runner, sender, engine = world
+    _auto_mode(True)
+    # Lanes 2-3 only: MEX→CDG (DG) and DFW→MEX (HVS) both route cleanly.
+    att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(1, 3)))
+    process_inbound(inbound(SHIPPER, "Request for quote", "Lanes attached.", "<rfp-auto@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    # A new shipper still needs a person (auto mode covers the route plan only).
+    cp = pending(engine, rfp.id, "shipper_review")
+    decide(runner, cp.id, CheckpointStatus.APPROVED, {"action": "approve"}, "alex")
+
+    assert pending(engine, rfp.id, "route_plan_approval") is None
+    assert len(sender.sent) == 1 and sender.sent[0].to == PRICING
+    with Session(engine) as s:
+        steps = s.exec(select(AgentStepRow).where(AgentStepRow.action == "auto_approve")).all()
+        assert len(steps) == 1 and steps[0].node == "route_plan_approval"
+
+        # The RFP's emails: the original RFP (whole RFP) and the pricing request (names both lanes).
+        lanes = [ln.lane_ref for ln in s.exec(select(Lane)).all()]
+        emails = rfp_emails(s, s.get(Rfp, rfp.id), lanes[0]).emails
+        assert [e.kind for e in emails] == ["rfp", "pricing_request"]
+        assert emails[0].lane_refs == [] and emails[1].lane_refs == sorted(lanes)
+
+
+def test_auto_mode_still_stops_when_a_lane_is_not_clean(world):
+    runner, sender, engine = world
+    _auto_mode(True)
+    # Lane 1 (FAI→SIN) has no route: it goes to lane override, and the plan then waits for a person.
+    att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(0, 3)))
+    process_inbound(inbound(SHIPPER, "Request for quote", "Lanes attached.", "<rfp-auto2@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    cp = pending(engine, rfp.id, "shipper_review")
+    decide(runner, cp.id, CheckpointStatus.APPROVED, {"action": "approve"}, "alex")
+    cp = pending(engine, rfp.id, "lane_override")
+    decide(
+        runner,
+        cp.id,
+        CheckpointStatus.APPROVED,
+        {"lanes": {str(x["lane_id"]): {"action": "decline"} for x in cp.payload["lanes"]}},
+        "alex",
+    )
+    assert pending(engine, rfp.id, "route_plan_approval") is not None
+    assert not sender.sent
+
+
+def test_zero_or_negative_prices_are_never_usable(world):
+    from ai_workflows.nodes._pricing import price_problem, pricing_status
+    from ai_workflows.nodes.parse_pricing_replies import save_price
+    from backend.app.services.checkpoints import manual_price_problems
+
+    assert price_problem(1240) is None and price_problem("2800.5") is None
+    for bad in (0, -5, "0", "abc", float("nan"), None):
+        assert price_problem(bad)
+
+    runner, _sender, engine = world
+    _auto_mode(True)
+    att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(1, 3)))
+    process_inbound(inbound(SHIPPER, "Request for quote", "Lanes attached.", "<rfp-px@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(runner, pending(engine, rfp.id, "shipper_review").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a")
+    with Session(engine) as s:
+        lanes = s.exec(select(Lane).where(Lane.rfp_id == rfp.id)).all()
+
+    # From the pricing team: stored for the audit trail, but flagged unclear so a person must fix it.
+    save_price(
+        lanes[0].id,
+        price=0,
+        currency="USD",
+        unclear=False,
+        reason=None,
+        raw_text="0 USD",
+        method="llm",
+        confidence=0.99,
+        email_id=None,
+    )
+    save_price(
+        lanes[1].id,
+        price=-100,
+        currency="USD",
+        unclear=False,
+        reason=None,
+        raw_text="-100",
+        method="table",
+        confidence=None,
+        email_id=None,
+    )
+    with Session(engine) as s:
+        priced, _missing, unclear = pricing_status(s, rfp.id)
+        assert not priced and {ln.id for ln in unclear} == {lanes[0].id, lanes[1].id}
+
+        # From a person at pricing review or quote approval: refused before it is recorded.
+        assert manual_price_problems(s, "pricing_review", {"prices": {str(lanes[0].id): {"price_per_ton": 0}}})
+        problems = manual_price_problems(s, "quote_approval", {"prices": {str(lanes[1].id): -3}})
+        assert problems and lanes[1].lane_ref in problems[0]
+        assert not manual_price_problems(s, "quote_approval", {"prices": {str(lanes[1].id): 1500}})
+
+
+def test_describe_end_says_who_ended_the_run_and_why():
+    from datetime import UTC, datetime
+
+    from backend.app.services.progress import describe_end
+    from models.db.tables import AgentStepRow as Step
+    from models.db.tables import Checkpoint as Cp
+    from models.db.tables import Proposal as Prop
+
+    when = datetime(2026, 12, 6, 12, tzinfo=UTC)
+    accepted = Prop(rfp_id=1, proposal_ref="PRP-AAAA", status="accepted", reason="Transit times fit", decided_at=when)
+    e = describe_end("accepted", accepted, "Maya Chen", [], None)
+    assert (e.verdict, e.label, e.reason) == ("approved", "Accepted by Maya Chen", "Transit times fit")
+
+    rejected = Prop(rfp_id=1, proposal_ref="PRP-BBBB", status="rejected", reason=None)
+    e = describe_end("rejected", rejected, "Maya Chen", [], None)
+    assert (e.verdict, e.label, e.reason) == ("rejected", "Rejected by Maya Chen", "No reason given.")
+
+    cp = Cp(
+        id=7,
+        rfp_id=1,
+        type="quote_approval",
+        status="rejected",
+        decided_by="alex",
+        decided_at=when,
+        notes="Rates too high",
+        created_at=when,
+    )
+    e = describe_end("quote_rejected", None, "Maya Chen", [cp], None)
+    assert e.verdict == "rejected" and e.label == "Rejected by alex"
+    assert e.title == "Rejected by alex at Quote approval" and e.reason == "Rates too high"
+
+    step = Step(node="plan_routes", action="x", actor="agent", status="done", reasoning="All lanes declined.")
+    e = describe_end("no_routable_lanes", None, "Maya Chen", [], step)
+    assert e.verdict == "closed" and e.label == "Closed by the agent" and "No lane could be routed" in e.reason
+
+
+def test_progress_reports_how_a_closed_rfp_ended(world):
+    from backend.app.services import runtime
+    from backend.app.services.progress import rfp_progress
+
+    runner, _sender, engine = world
+    att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(1, 3)))
+    process_inbound(inbound(SHIPPER, "Request for quote", "Lanes attached.", "<rfp-end@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(runner, pending(engine, rfp.id, "shipper_review").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a")
+    cp = pending(engine, rfp.id, "route_plan_approval")
+    decide(runner, cp.id, CheckpointStatus.REJECTED, {"action": "reject"}, "alex", "Customer withdrew the tender")
+
+    runtime.set_runner(runner)  # the progress service reads the graph status from the app's runner
+    try:
+        with Session(engine) as s:
+            p = rfp_progress(s, s.get(Rfp, rfp.id))
+    finally:
+        runtime.set_runner(None)
+    assert p.finished and p.end is not None
+    assert p.end.verdict == "rejected" and p.end.label == "Rejected by alex"
+    assert p.end.title == "Rejected by alex at Route plan approval"
+    assert p.end.reason == "Customer withdrew the tender"
+    assert any(e.source == "route_plan_approval" and e.target == "__end__" and e.taken for e in p.edges)
+
+
+def test_accept_with_a_loosely_typed_reference_is_accepted(world):
+    """Regression: subject "Response for PRP - 3DP4" (spaces around the dash) was read as 'no reference'."""
+    runner, _sender, engine = world
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name="Acme", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(1, 2)))
+    process_inbound(inbound(SHIPPER, "RFP", "lanes attached", "<r3@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    process_inbound(inbound(PRICING, f"Re: [{rfp.rfp_ref}]", f"{rfp.rfp_ref}-L01: 2100 USD/t", "<p3@x>"), runner)
+    decide(runner, pending(engine, rfp.id, "quote_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a")
+    with Session(engine) as s:
+        prop = s.exec(select(Proposal)).one()
+    loose = prop.proposal_ref.replace("-", " - ")  # "PRP - 3DP4"
+    body = (
+        "Hi RFP Team,\nThanks for reaching out so quickly.\nWe accept the proposal for both lanes. "
+        "Could we hold the kickoff call on\nThursday at 15:00 UTC?\n\nRegards,\nShippers' Team"
+    )
+    process_inbound(inbound(SHIPPER, f"Response for {loose}", body, "<loose@acme>"), runner)
+    with Session(engine) as s:
+        assert s.exec(select(Proposal)).one().status == "accepted"
+    assert pending(engine, rfp.id, "clarification_approval") is None
+    assert pending(engine, rfp.id, "kickoff_approval") is not None
+
+
+def test_shipper_reply_prompt_gets_today_and_the_proposal():
+    from ai_workflows.llm.client import load_prompt
+
+    system, user = load_prompt("shipper_reply").render(
+        today="Sunday 2026-12-06",
+        proposal_ref="PRP-3DP4",
+        proposal_sent_at="2026-12-06T11:01:00+00:00",
+        proposal_subject="[PRP-3DP4] Proposal",
+        proposal_lanes=[{"lane_reference": "RFP-YKXM-L02", "quoted": True}],
+        message_id="<m>",
+        from_header="a <a@b>",
+        subject="Response for PRP - 3DP4",
+        body="We accept.",
+    )
+    assert "{{" not in system + user  # every placeholder filled, in both sections
+    assert "Today is Sunday 2026-12-06" in system
+    assert "Reference: PRP-3DP4" in user and "RFP-YKXM-L02" in user
+
+
+def test_reprocess_reads_a_reply_again_with_guards(world, monkeypatch):
+    """The real story: a loosely typed reference was missed, then fixed; the same email is read again."""
+    import ai_workflows.nodes.classify_shipper_reply as csr
+    from ai_workflows.integrations.email.inbox import ReprocessRefused, reprocess_blocker, reprocess_email
+
+    runner, _sender, engine = world
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name="Acme", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(1, 2)))
+    rfp_email = process_inbound(inbound(SHIPPER, "RFP", "lanes attached", "<r4@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    process_inbound(inbound(PRICING, f"Re: [{rfp.rfp_ref}]", f"{rfp.rfp_ref}-L01: 2100 USD/t", "<p4@x>"), runner)
+    decide(runner, pending(engine, rfp.id, "quote_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a")
+    with Session(engine) as s:
+        prop = s.exec(select(Proposal)).one()
+
+    # The old behaviour: "PRP - XXXX" not recognised -> clarification.
+    monkeypatch.setattr(csr, "mentions_reference", lambda *_a: False)
+    subject = f"Response for {prop.proposal_ref.replace('-', ' - ')}"
+    reply = process_inbound(inbound(SHIPPER, subject, "We accept the proposal for both lanes.", "<rp@acme>"), runner)
+    cp = pending(engine, rfp.id, "clarification_approval")
+    assert cp is not None
+
+    # Still held at the checkpoint: refused, or skipping it would mark it handled again and lose the re-read.
+    with pytest.raises(ReprocessRefused, match="checkpoint"):
+        reprocess_email(reply, "alex", runner)
+    decide(runner, cp.id, CheckpointStatus.SKIPPED, {"action": "skip"}, "alex")
+    assert reprocess_blocker(reply, runner) is None  # the button is enabled again
+
+    # Fixed; read the same email again -> accepted, no clarification.
+    monkeypatch.undo()
+    rfp_ref, label, runs_now = reprocess_email(reply, "alex", runner)
+    assert (rfp_ref, label, runs_now) == (rfp.rfp_ref, "shipper_reply", True)
+    runner.resume_if_waiting(rfp_ref, label)
+    with Session(engine) as s:
+        assert s.exec(select(Proposal)).one().status == "accepted"
+        assert s.exec(select(AgentStepRow).where(AgentStepRow.action == "human_reprocess")).first() is not None
+    assert pending(engine, rfp.id, "kickoff_approval") is not None
+
+    # Decided now: reading it again could store the acceptance twice. The UI greys the button with this reason.
+    assert "accepted" in (reprocess_blocker(reply, runner) or "")
+    with pytest.raises(ReprocessRefused, match="accepted"):
+        reprocess_email(reply, "alex", runner)
+    # A new-RFP email would start a second RFP.
+    with pytest.raises(ReprocessRefused, match="Only pricing and shipper replies"):
+        reprocess_email(rfp_email, "alex", runner)
