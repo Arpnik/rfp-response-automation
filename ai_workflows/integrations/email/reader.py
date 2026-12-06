@@ -90,7 +90,7 @@ def parse_message(raw: bytes, folder: str = cfg.INBOX_FOLDER, *, in_spam: bool =
     )
 
 
-_LIST_RE = re.compile(r'^\((?P<flags>[^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>.+)$')
+_LIST_RE = re.compile(r'^\((?P<flags>[^)]*)\)\s+(?:"[^"\\]*(?:\\.[^"\\]*)*"|NIL)\s+(?P<name>\S.*)$')
 
 
 def find_spam_folder(list_lines: list[bytes | str], preferred: str | None = None) -> str | None:

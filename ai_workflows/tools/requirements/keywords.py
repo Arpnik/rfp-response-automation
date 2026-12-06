@@ -24,7 +24,7 @@ PATTERNS: list[tuple[Service, re.Pattern[str]]] = [
     (Service.OVERSIZED_CARGO, re.compile(r"oversized|out[\s-]of[\s-]gauge|outsized", re.I)),
     (
         Service.TEMPERATURE_CONTROLLED_2_8C,
-        re.compile(r"2\s*-\s*8\s*°?\s*C|cold[\s-]chain|refrigerat|temperature[\s-]controlled", re.I),
+        re.compile(r"2\s*-\s*8\s*(?:°\s*)?C|cold[\s-]chain|refrigerat|temperature[\s-]controlled", re.I),
     ),
 ]
 

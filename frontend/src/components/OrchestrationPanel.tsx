@@ -7,7 +7,7 @@ import { humanize, needsHuman, relativeTime } from '../lib/format';
 import { usePanel } from '../lib/panel';
 import { useSteps, type StepFilter } from '../lib/useSteps';
 import { Timeline } from './Timeline';
-import { Button } from './ui';
+import { ArrowCircleButton } from './ui';
 
 function useScope() {
   const { rfpRef, laneRef } = usePanel();
@@ -60,9 +60,11 @@ function ExpandedPanel() {
           >
             ⤢
           </Link>
-          <Button variant="ghost" onClick={() => setExpanded(false)} title="Collapse to a summary bar">
-            ⌄
-          </Button>
+          <ArrowCircleButton
+            direction="down"
+            label="Collapse to a summary bar"
+            onClick={() => setExpanded(false)}
+          />
         </div>
       </header>
       <div className="flex gap-3 border-b border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-500">
@@ -117,6 +119,12 @@ function CollapsedBar() {
 
   return (
     <div className="fixed bottom-0 left-48 right-0 z-30 flex h-9 items-center gap-2 border-t border-slate-300 bg-slate-800 px-3 text-xs text-slate-100 shadow-[0_-2px_8px_rgba(0,0,0,0.15)]">
+      <ArrowCircleButton
+        direction="up"
+        label="Expand panel"
+        onClick={() => setExpanded(true)}
+        className="absolute -top-3 left-1/2 -translate-x-1/2"
+      />
       <button
         onClick={() => setExpanded(true)}
         className="flex min-w-0 flex-1 items-center gap-2 text-left"
@@ -144,13 +152,6 @@ function CollapsedBar() {
         </span>
       )}
       {last && <span className="shrink-0 text-slate-400">{relativeTime(last.created_at)}</span>}
-      <button
-        onClick={() => setExpanded(true)}
-        className="shrink-0 rounded px-1.5 py-0.5 hover:bg-slate-700"
-        title="Expand panel"
-      >
-        ⌃ expand
-      </button>
       <Link
         to="/orchestration"
         className="shrink-0 rounded px-1.5 py-0.5 hover:bg-slate-700"

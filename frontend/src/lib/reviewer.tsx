@@ -9,10 +9,9 @@ const Ctx = createContext<{ reviewer: string; setReviewer: (v: string) => void }
 
 const DEFAULT_REVIEWER = 'RFP Response Team';
 
-/** A display name only: no control characters, at most 80 characters. Applied to what is typed and what is read back. */
+/** A display name only: letters, digits, spaces and name punctuation, at most 80 characters. Applied to what is typed and what is read back. */
 function cleanName(v: string | null): string {
-  // eslint-disable-next-line no-control-regex
-  return (v ?? '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80);
+  return (v ?? '').replace(/[^\p{L}\p{M}\p{N} .,'&()@-]/gu, '').slice(0, 80);
 }
 
 export function ReviewerProvider({ children }: { children: ReactNode }) {

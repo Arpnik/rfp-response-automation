@@ -5,7 +5,7 @@ import { api } from '../api/client';
 import { useReviewer } from '../lib/reviewer';
 import { usePanel } from '../lib/panel';
 import { OrchestrationPanel } from './OrchestrationPanel';
-import { Badge } from './ui';
+import { ArrowCircleButton, Badge } from './ui';
 
 /** 24x24 outline icons (stroke = currentColor). */
 const ICON_PATHS: Record<string, ReactNode> = {
@@ -47,8 +47,6 @@ const ICON_PATHS: Record<string, ReactNode> = {
       <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
     </>
   ),
-  collapse: <path d="m15 6-6 6 6 6" />,
-  expand: <path d="m9 6 6 6-6 6" />,
   user: (
     <>
       <circle cx="12" cy="8" r="4" />
@@ -102,10 +100,16 @@ export function Layout() {
   return (
     <div className="flex min-h-screen">
       <nav
-        className={`sticky top-0 flex h-screen shrink-0 flex-col border-r border-slate-200 bg-slate-900 text-slate-300 transition-[width] duration-200 ${
+        className={`sticky top-0 z-40 flex h-screen shrink-0 flex-col border-r border-slate-200 bg-slate-900 text-slate-300 transition-[width] duration-200 ${
           collapsed ? 'w-14' : 'w-48'
         }`}
       >
+        <ArrowCircleButton
+          direction={collapsed ? 'right' : 'left'}
+          label={collapsed ? 'Expand menu' : 'Collapse menu'}
+          onClick={toggle}
+          className="absolute top-[22px] -right-3"
+        />
         <div className={`flex items-center gap-2.5 py-4 ${collapsed ? 'justify-center px-2' : 'px-4'}`}>
           <img
             src="/logo.webp"
@@ -148,17 +152,6 @@ export function Layout() {
         </div>
         {!collapsed && <ReviewerBox />}
         {collapsed && <ReviewerIcon />}
-        <button
-          onClick={toggle}
-          title={collapsed ? 'Expand menu' : 'Collapse menu'}
-          aria-label={collapsed ? 'Expand menu' : 'Collapse menu'}
-          className={`flex items-center gap-2 border-t border-slate-800 py-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-white ${
-            collapsed ? 'justify-center' : 'px-4'
-          }`}
-        >
-          <Icon name={collapsed ? 'expand' : 'collapse'} className="h-4 w-4" />
-          {!collapsed && 'Collapse'}
-        </button>
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
         <StatusBar needsReview={needsReview} waiting={waiting} errored={errored} />

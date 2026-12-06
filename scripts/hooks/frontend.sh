@@ -27,8 +27,8 @@ files=()
 for f in "$@"; do files+=("${f#frontend/}"); done
 
 case "$tool" in
-  prettier) npx prettier --write --ignore-unknown "${files[@]}" ;;
-  eslint) npx eslint --fix --max-warnings 0 "${files[@]}" ;;
-  typecheck) npx tsc -b --noEmit ;;
+  prettier) node_modules/.bin/prettier --write --ignore-unknown "${files[@]}" ;;
+  eslint) node_modules/.bin/eslint --fix --max-warnings 0 "${files[@]}" ;;
+  typecheck) node_modules/.bin/tsc -b --noEmit ;;
   *) echo "unknown tool $tool" >&2; exit 2 ;;
 esac

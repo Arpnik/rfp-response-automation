@@ -198,3 +198,46 @@ export function Confidence({ value, threshold }: { value: number | null; thresho
     </Badge>
   );
 }
+
+const ARROW_PATHS = {
+  left: 'm15 6-6 6 6 6',
+  right: 'm9 6 6 6-6 6',
+  up: 'm6 15 6-6 6 6',
+  down: 'm6 9 6 6 6-6',
+} as const;
+
+/** A round icon-only toggle; the arrow points the way the click will move things. */
+export function ArrowCircleButton({
+  direction,
+  label,
+  onClick,
+  className = '',
+}: {
+  direction: keyof typeof ARROW_PATHS;
+  label: string;
+  onClick: () => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      className={`flex h-6 w-6 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-600 shadow-sm hover:bg-slate-100 hover:text-slate-900 ${className}`}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2.2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-3.5 w-3.5"
+        aria-hidden
+      >
+        <path d={ARROW_PATHS[direction]} />
+      </svg>
+    </button>
+  );
+}
