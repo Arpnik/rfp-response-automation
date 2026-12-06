@@ -7,11 +7,23 @@ const Ctx = createContext<{ reviewer: string; setReviewer: (v: string) => void }
   setReviewer: () => {},
 });
 
+const DEFAULT_REVIEWER = 'RFP Response Team';
+
+/** A display name only: no control characters, at most 80 characters. Applied to what is typed and what is read back. */
+function cleanName(v: string | null): string {
+  // eslint-disable-next-line no-control-regex
+  return (v ?? '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80);
+}
+
 export function ReviewerProvider({ children }: { children: ReactNode }) {
-  const [reviewer, setState] = useState(() => localStorage.getItem(REVIEWER_KEY) || 'RFP Response Team');
+  const [reviewer, setState] = useState(
+    () => cleanName(localStorage.getItem(REVIEWER_KEY)).trim() || DEFAULT_REVIEWER,
+  );
   const setReviewer = (v: string) => {
-    setState(v);
-    localStorage.setItem(REVIEWER_KEY, v);
+    const name = cleanName(v);
+    setState(name);
+    if (name.trim()) localStorage.setItem(REVIEWER_KEY, name.trim());
+    else localStorage.removeItem(REVIEWER_KEY);
   };
   return <Ctx.Provider value={{ reviewer, setReviewer }}>{children}</Ctx.Provider>;
 }
