@@ -70,10 +70,16 @@ class KeywordResult:
     candidates: list[Service] = field(default_factory=list)
 
 
+# A dash splits only with whitespace on both sides. It is matched as the dash alone, with one-character
+# lookarounds, so a long whitespace run cannot cause backtracking. The spaces stay in the pieces and are
+# stripped below.
+_CLAUSE_SPLIT = re.compile(r"[.;!\n]+|,\s*(?=(?:so|and|but|including|please|with|as well as)\b)|(?<=\s)[—–](?=\s)")
+
+
 def _clauses(text: str) -> list[str]:
     text = text.replace("\\n", "\n")
-    parts = re.split(r"[.;!\n]+|,\s*(?=(?:so|and|but|including|please|with|as well as)\b)|\s+[—–]\s+", text)
-    return [p.strip(" ,:") for p in parts if p and p.strip(" ,:")]
+    parts = (p.strip().strip(" ,:") for p in _CLAUSE_SPLIT.split(text))
+    return [p for p in parts if p]
 
 
 def apply_keyword_rules(text: str, source_id: str) -> KeywordResult:
