@@ -44,6 +44,14 @@ class EnvSettings(BaseSettings):
     # Storage
     database_url: str = "postgresql+psycopg://rfp:rfp@localhost:5432/rfp"
     storage_dir: Path = REPO_ROOT / "storage"
+    # File size limits. Uploads over max_file_mb are refused; an inbound email with a larger attachment is
+    # held for a person to review. Outbound attachments together must stay under max_email_attachments_mb.
+    max_file_mb: float = Field(default=25, gt=0)
+    max_email_attachments_mb: float = Field(default=25, gt=0)
+
+    @property
+    def max_file_bytes(self) -> int:
+        return int(self.max_file_mb * 1024 * 1024)
 
     # Langfuse (Cloud)
     # LANGFUSE_HOST, or LANGFUSE_BASE_URL (the name newer Langfuse docs use). Must match the project's region.

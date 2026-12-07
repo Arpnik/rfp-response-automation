@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Badge, Button } from '../ui';
 import { Actions, EmailEditor, Notes, type CheckpointProps } from './common';
+import { textToHtml } from '../../lib/emailHtml';
 import { useDecide } from './useDecide';
 
 /** clarification_approval and answer_shipper: a drafted email to the shipper that needs approval. */
@@ -11,13 +12,15 @@ export function ShipperEmail({ cp }: CheckpointProps) {
     question?: string;
     subject: string;
     body: string;
+    body_html?: string;
     classification?: { intent?: string; confidence?: number } | null;
   };
   const [subject, setSubject] = useState(p.subject);
-  const [body, setBody] = useState(p.body);
+  const [initialHtml] = useState(() => p.body_html || textToHtml(p.body));
+  const [html, setHtml] = useState<string | null>(null); // null until the body is edited
   const [notes, setNotes] = useState('');
   const decide = useDecide(cp);
-  const edited = subject !== p.subject || body !== p.body;
+  const edited = subject !== p.subject || html !== null;
   const isAnswer = cp.type === 'answer_shipper';
   return (
     <div className="space-y-3 text-sm">
@@ -38,7 +41,7 @@ export function ShipperEmail({ cp }: CheckpointProps) {
           {p.shipper_reply}
         </pre>
       </details>
-      <EmailEditor subject={subject} body={body} onSubject={setSubject} onBody={setBody} />
+      <EmailEditor subject={subject} initialHtml={initialHtml} onSubject={setSubject} onHtml={setHtml} />
       <Notes value={notes} onChange={setNotes} />
       <Actions error={decide.error}>
         <Button
@@ -47,7 +50,7 @@ export function ShipperEmail({ cp }: CheckpointProps) {
           onClick={() =>
             decide.mutate({
               status: edited ? 'edited' : 'approved',
-              decision: { action: 'approve', subject, body },
+              decision: { action: 'approve', subject, body_html: html ?? initialHtml },
               notes,
             })
           }

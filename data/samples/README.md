@@ -11,6 +11,7 @@ All of them use the same 7 lanes, chosen so each routing outcome appears once.
 | `rfp_lanes_only.xlsx`, `.csv` | Lane table **without** requirements | RFP + separate written request |
 | `shipper_request.txt`, `.docx`, `.pdf` | The shipper's written request: requirements per lane, as prose | Attach with `rfp_lanes_only.xlsx`, or paste into the UI upload |
 | `rfp_table.docx`, `rfp_table.pdf` | The whole RFP as a **table inside a Word / PDF document** | RFP from a document |
+| `rfp_multi_leg_email.txt` + `rfp_multi_leg.pdf` | 8 lanes split three ways: 2 in the **email body**, 4 in the PDF's **table**, 2 in the PDF's **free text**. Routes need 1 to 5 legs | Mixed formats and multi-leg routing (see below) |
 | `rfp_letter.txt` | The whole RFP as a **letter with no table** (cities, kg, "nine days at most") | Claude reads the lanes |
 | `pricing_reply_template.txt`, `.csv` | Pricing-team reply as text / CSV; replace `{RFP_REF}` with your RFP's code | Sending prices from a real mailbox |
 | `shipper_replies/*.txt` | Shipper replies: accept (reference typed as `PRP - XXXX`), reject, question, conditional, unclear | Shipper decision |
@@ -27,6 +28,25 @@ All of them use the same 7 lanes, chosen so each routing outcome appears once.
 | L05 FAI → SIN, ≤ 20 d | None | **Infeasible:** no route within 2 legs |
 | L06 HKG → LAX, ≤ 11 d | 2–8 °C | **Infeasible:** fastest route takes 18 days |
 | L07 DXB → MIA, ≤ 9 d | *"keep cool if possible, handle with care"* | **Needs you:** vague wording. Confirm *Fragile* → routed direct (3 days); confirm *2–8 °C* → infeasible |
+
+### Expected results for the multi-leg RFP (`send.py rfp multi-leg`)
+
+The selected route at each **max legs** setting (Settings → routing). Default priority: fewest legs, then shortest transit.
+
+| Lane | Where | Needs | Max legs 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| 1 ATL → MEX, 8.5 t, ≤ 5 d | email body | Fragile | ATL → MEX, 3 d (**1 leg**) | same | same | same |
+| 2 AMS → MEX, 22 t, ≤ 12 d | email body | None | AMS → YYZ → MEX, 10 d (**2 legs**, no direct flight) | same | same | same |
+| 3 AMS → DXB, 14.2 t, ≤ 15 d | PDF table | Dangerous goods | AMS → DXB, 13 d (**1 leg**) | same | same | same |
+| 4 ATL → BOG, 31 t, ≤ 14 d | PDF table | Fragile | ATL → ORD → BOG, 11 d (**2 legs**: the direct flight has no fragile handling) | same | same | same |
+| 5 AMS → NRT, 9.8 t, ≤ 16 d | PDF table | 2–8 °C | infeasible | AMS → FRA → HKG → NRT, 14 d (**3 legs**) | same | same |
+| 6 ATL → HKG, 40 t, ≤ 15 d | PDF table | None | infeasible | ATL → MEX → LHR → HKG, 12 d (**3 legs**) | same | same |
+| 7 AMS → DFW, 12 t, ≤ 18 d | PDF text | 2–8 °C | infeasible | infeasible | AMS → FRA → HKG → NRT → DFW, 16 d (**4 legs**) | same |
+| 8 ATL → DXB, 6.5 t, ≤ 35 d | PDF text | Fragile | infeasible | infeasible | infeasible | ATL → ORD → JFK → NRT → HKG → DXB, 31 d (**5 legs**) |
+
+Set **max legs to 5** before sending to see every lane routed. To send it from a real mailbox instead, paste `rfp_multi_leg_email.txt` (without its `Subject:` line) as the body and attach `rfp_multi_leg.pdf`.
+
+> **What happens:** the PDF table gives lanes 3–6. Claude then reads the email and PDF text and finds lanes 1, 2, 7 and 8, which aren't in the table. The RFP waits at **Lanes found outside the table: check them** (Imports page), with all 8 listed and the extra ones marked *from text*. Confirm them and the run goes on with 8 lanes.
 
 ## Two ways to send the emails
 

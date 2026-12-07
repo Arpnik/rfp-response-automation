@@ -1,8 +1,9 @@
 """draft_quote (LLM: QuoteDraft) and CHECKPOINT 2: quote_approval."""
 
+from ai_workflows.integrations.email.templates import html_to_text, sanitize_html, text_to_html
 from ai_workflows.llm.client import structured_call
 from ai_workflows.nodes._common import resuming, wait_for_human
-from ai_workflows.nodes._proposal import fallback_quote, lane_facts, quote_fact_problems
+from ai_workflows.nodes._proposal import fallback_quote, lane_facts, quote_fact_problems, quote_html
 from ai_workflows.nodes.parse_pricing_replies import save_price
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
@@ -34,7 +35,7 @@ def draft_quote(state: RfpWorkflowState) -> dict:
         thread_ref=state.rfp_ref,
     )
     if res.output:
-        q_subject, q_body = res.output.subject, res.output.body
+        q_subject, q_body = res.output.subject, quote_html(res.output.body, facts)
     else:
         q_subject, q_body = fallback_quote(need(state.proposal_ref, "proposal ref"), contact, facts)
         record_step(
@@ -47,7 +48,8 @@ def draft_quote(state: RfpWorkflowState) -> dict:
         )
     with session_scope() as s:
         p = one(s, Proposal, state.proposal_id)
-        p.subject, p.body, p.status = q_subject, q_body, ProposalStatus.PENDING_APPROVAL
+        p.subject, p.status = q_subject, ProposalStatus.PENDING_APPROVAL
+        p.body_html, p.body = q_body, html_to_text(q_body)
     return {}
 
 
@@ -63,6 +65,7 @@ def quote_approval(state: RfpWorkflowState) -> dict:
                 "proposal_ref": p.proposal_ref,
                 "subject": p.subject,
                 "body": p.body,
+                "body_html": p.body_html or text_to_html(p.body),  # what the reviewer edits and approves
                 "lanes": facts,
                 # Code check of the LLM's text against the stored facts; a warning only, never a block.
                 "fact_problems": quote_fact_problems(p.body, facts),
@@ -117,12 +120,16 @@ def quote_approval(state: RfpWorkflowState) -> dict:
             output={"prices": prices},
         )
         return {"branch": "redraft"}
+    edited_html = _edited_html(decision)
+    edit_problems: list[str] = []
     with session_scope() as s:
         p = one(s, Proposal, state.proposal_id)
         if decision.get("subject"):
             p.subject = decision["subject"]
-        if decision.get("body"):
-            p.body = decision["body"]
+        if edited_html:
+            p.body_html, p.body = edited_html, html_to_text(edited_html)
+            edit_problems = quote_fact_problems(p.body, lane_facts(s, state.rfp_id))
+    edited = edited_html or decision.get("subject")
     record_step(
         "quote_approval",
         "human_approve",
@@ -131,6 +138,16 @@ def quote_approval(state: RfpWorkflowState) -> dict:
         thread_ref=state.rfp_ref,
         reasoning=decision.get("notes")
         or f"{reviewer} approved the quote"
-        + (" with edits." if decision.get("body") or decision.get("subject") else "."),
+        + (" with edits." if edited else ".")
+        + (f" Fact check of the edited text: {' '.join(edit_problems)}" if edit_problems else ""),
     )
     return {"branch": "send"}
+
+
+def _edited_html(decision: dict) -> str | None:
+    """The reviewer's edited body as safe HTML (the editor sends body_html; older clients plain text)."""
+    if decision.get("body_html"):
+        return sanitize_html(decision["body_html"])
+    if decision.get("body"):
+        return text_to_html(decision["body"])
+    return None

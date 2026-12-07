@@ -7,6 +7,7 @@ import math
 
 from sqlmodel import Session
 
+from ai_workflows.integrations.email.templates import number, route_text, service_label, table_html
 from ai_workflows.persistence.repo import active_lanes, current_price, selected_route
 from models.db.tables import Lane
 from models.domain.email import AttachmentData
@@ -78,6 +79,64 @@ def lane_table_text(rows: list[dict]) -> str:
             f"(max {r['max_transit_days']} d)"
         )
     return "\n".join(lines)
+
+
+PRICING_COLUMNS = [
+    "Lane reference",
+    "Origin",
+    "Destination",
+    "Route",
+    "Tons",
+    "Services required",
+    "Not available",
+    "Transit (days)",
+    "Max transit (days)",
+    "Price / ton (USD)",
+]
+
+
+def lane_table_html(rows: list[dict]) -> str:
+    """The lanes as an HTML table for the pricing team; the price column is left blank for them."""
+
+    def services(value: str) -> str:
+        return ", ".join(service_label(x) for x in value.split("; ") if x) or "—"
+
+    return table_html(
+        PRICING_COLUMNS,
+        [
+            [
+                r["lane_reference"],
+                r["origin"],
+                r["destination"],
+                route_text(r["route"]),
+                number(r["tons"], 1),
+                services(r["services_required"]),
+                services(r["services_unmet"]) if r["services_unmet"] else "—",
+                str(r["total_transit_days"]),
+                str(r["max_transit_days"] or ""),
+                "",
+            ]
+            for r in rows
+        ],
+    )
+
+
+def pricing_email_html(intro: str, rows: list[dict], rfp_ref: str, *, ask_csv: bool = True) -> str:
+    """The pricing email: an intro paragraph, the lane table, and how to reply."""
+    tips = [
+        "Partial replies are fine: send prices for some lanes now and the rest later.",
+        "Keep the lane reference next to each price.",
+        f"Reply to this email, or if you write a new email, keep the reference {rfp_ref} in its subject.",
+    ]
+    if ask_csv:
+        tips.append("Or fill in the <b>price_per_ton</b> column of the attached CSV and send it back.")
+    return (
+        f"<p>Hello Pricing team,</p><p>{intro}</p>"
+        + lane_table_html(rows)
+        + "<p><b>How to reply</b></p><ul>"
+        + "".join(f"<li>{t}</li>" for t in tips)
+        + "</ul><p>Thank you,<br>RFP Response Team</p>"
+    )
 
 
 def lane_csv(rows: list[dict], name: str) -> AttachmentData:

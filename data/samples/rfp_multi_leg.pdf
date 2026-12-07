@@ -1,0 +1,79 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 2233 >>
+stream
+BT /F1 11 Tf 50 750 Td (Acme Freight - Air freight RFP, Q1 2027) Tj ET
+BT /F1 11 Tf 50 734 Td (Lanes 3 to 6. Please quote a price per ton for each lane.) Tj ET
+BT /F1 9 Tf 53.0 694 Td (Origin) Tj ET
+BT /F1 9 Tf 113.0 694 Td (Destination) Tj ET
+BT /F1 9 Tf 188.0 694 Td (Tons) Tj ET
+BT /F1 9 Tf 238.0 694 Td (Max transit \(days\)) Tj ET
+BT /F1 9 Tf 333.0 694 Td (Special requirements) Tj ET
+BT /F1 9 Tf 53.0 674 Td (AMS) Tj ET
+BT /F1 9 Tf 113.0 674 Td (DXB) Tj ET
+BT /F1 9 Tf 188.0 674 Td (14.2) Tj ET
+BT /F1 9 Tf 238.0 674 Td (15) Tj ET
+BT /F1 9 Tf 333.0 674 Td (Dangerous goods handling) Tj ET
+BT /F1 9 Tf 53.0 654 Td (ATL) Tj ET
+BT /F1 9 Tf 113.0 654 Td (BOG) Tj ET
+BT /F1 9 Tf 188.0 654 Td (31.0) Tj ET
+BT /F1 9 Tf 238.0 654 Td (14) Tj ET
+BT /F1 9 Tf 333.0 654 Td (Fragile handling \(ceramic parts\)) Tj ET
+BT /F1 9 Tf 53.0 634 Td (AMS) Tj ET
+BT /F1 9 Tf 113.0 634 Td (NRT) Tj ET
+BT /F1 9 Tf 188.0 634 Td (9.8) Tj ET
+BT /F1 9 Tf 238.0 634 Td (16) Tj ET
+BT /F1 9 Tf 333.0 634 Td (Temperature controlled 2-8 C) Tj ET
+BT /F1 9 Tf 53.0 614 Td (ATL) Tj ET
+BT /F1 9 Tf 113.0 614 Td (HKG) Tj ET
+BT /F1 9 Tf 188.0 614 Td (40.0) Tj ET
+BT /F1 9 Tf 238.0 614 Td (15) Tj ET
+BT /F1 9 Tf 333.0 614 Td (Standard general cargo) Tj ET
+50.0 708 m 562.0 708 l S
+50.0 688 m 562.0 688 l S
+50.0 668 m 562.0 668 l S
+50.0 648 m 562.0 648 l S
+50.0 628 m 562.0 628 l S
+50.0 608 m 562.0 608 l S
+50.0 708 m 50.0 608 l S
+110.0 708 m 110.0 608 l S
+185.0 708 m 185.0 608 l S
+235.0 708 m 235.0 608 l S
+330.0 708 m 330.0 608 l S
+562.0 708 m 562.0 608 l S
+BT /F1 11 Tf 50 578 Td (Two more lanes, not in the table above:) Tj ET
+BT /F1 11 Tf 50 562 Td () Tj ET
+BT /F1 11 Tf 50 546 Td (Lane 7 - Amsterdam \(AMS\) to Dallas \(DFW\): 12 tons of vaccines. They need a continuous) Tj ET
+BT /F1 11 Tf 50 530 Td (2-8 C cold chain \(temperature controlled\) on every leg. Delivery within 18 days.) Tj ET
+BT /F1 11 Tf 50 514 Td () Tj ET
+BT /F1 11 Tf 50 498 Td (Lane 8 - Atlanta \(ATL\) to Dubai \(DXB\): 6.5 tons of glass panels. The contents are fragile,) Tj ET
+BT /F1 11 Tf 50 482 Td (so fragile handling is required on every leg. We can accept up to 35 days in transit.) Tj ET
+BT /F1 11 Tf 50 466 Td () Tj ET
+BT /F1 11 Tf 50 450 Td (Contact: Maya Chen, Acme Freight) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000002526 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+2596
+%%EOF

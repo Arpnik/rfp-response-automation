@@ -7,7 +7,8 @@ and in a footer line. Its Message-ID is stored against the reference for threadi
 from collections.abc import Callable
 
 from ai_workflows.integrations.email import config as cfg
-from ai_workflows.integrations.email.client import EmailSender, SmtpSender
+from ai_workflows.integrations.email.client import EmailSender, EmailSendError, SmtpSender
+from ai_workflows.integrations.email.templates import email_document, html_to_text
 from ai_workflows.observability.langfuse_client import emit_span
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
@@ -37,8 +38,20 @@ def send_app_email(
 ) -> EmailMessage:
     if f"[{reference}]" not in email.subject:
         email.subject = subject_with_ref(reference, email.subject)
+    if email.html is not None:
+        if not email.body:
+            email.body = html_to_text(email.html)
+        if "<html" not in email.html:
+            email.html = email_document(email.html, reference)  # styles + the reference footer
     if f"Reference: {reference}" not in email.body:
         email.body = email.body.rstrip() + footer(reference)
+    limit_mb = get_settings().max_email_attachments_mb
+    total = sum(len(a.content) for a in email.attachments)
+    if total > limit_mb * 1024 * 1024:
+        raise EmailSendError(
+            f"The attachments add up to {total / 1024 / 1024:.1f} MB; the limit is {limit_mb:g} MB "
+            "(MAX_EMAIL_ATTACHMENTS_MB). Nothing was sent."
+        )
     email.reference_headers = {**email.reference_headers, cfg.REFERENCE_HEADER: reference}
 
     sender = _sender_factory()
@@ -52,6 +65,7 @@ def send_app_email(
             to_address=email.to,
             subject=email.subject,
             body_text=email.body,
+            body_html=email.html,
             raw_headers={k: str(v) for k, v in msg.items()},
             sent_at=now(),
             direction=EmailDirection.OUTBOUND,

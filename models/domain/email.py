@@ -14,7 +14,8 @@ class AttachmentData(BaseModel):
 class OutboundEmail(BaseModel):
     to: str
     subject: str
-    body: str
+    body: str  # plain-text copy
+    html: str | None = None  # the HTML version (body markup only; the outbox wraps and styles it)
     attachments: list[AttachmentData] = Field(default_factory=list)
     in_reply_to: str | None = None
     references: list[str] = Field(default_factory=list)

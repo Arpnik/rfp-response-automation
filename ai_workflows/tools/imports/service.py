@@ -10,6 +10,7 @@ from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import one, routing_settings
 from ai_workflows.tools.imports.documents import MAX_CHARS
+from ai_workflows.tools.imports.filenames import safe_file_name
 from ai_workflows.tools.imports.mapping import mapping_problems, match_headers
 from ai_workflows.tools.imports.reader import file_hash, list_sheets, read_sheet
 from ai_workflows.tools.imports.validate import validate_rows
@@ -25,7 +26,7 @@ def store_file(content: bytes, file_name: str, subdir: str = "imports") -> tuple
     h = file_hash(content)
     folder = get_settings().storage_dir / subdir
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{h[:16]}_{Path(file_name).name}"
+    path = folder / f"{h[:16]}_{safe_file_name(file_name)}"
     if not path.exists():
         path.write_bytes(content)
     return str(path), h
@@ -357,6 +358,135 @@ def create_text_import(
         threshold=threshold,
         reasoning=why,
         output={"lanes": len(grid), "cannot_parse": cannot, "invalid_values": problems},
+    )
+    return get_job(job_id)
+
+
+def needs_text_lane_check(job: ImportJob, text: str | None) -> bool:
+    """A mapped lane TABLE whose RFP also has text (email body, attached documents) not yet checked for lanes
+    that are missing from the table."""
+    return (
+        job.dataset == ImportDataset.RFP_LANES
+        and job.source_text is None
+        and job.status == ImportStatus.MAPPED
+        and not (job.extraction or {}).get("text_lanes_checked")
+        and bool((text or "").strip())
+    )
+
+
+def _pair(origin: object, destination: object) -> tuple[str, str]:
+    return (str(origin or "").strip().upper(), str(destination or "").strip().upper())
+
+
+def check_text_for_extra_lanes(
+    job_id: int, text: str, *, thread_ref: str | None = None, email_message_id: int | None = None
+) -> ImportJob:
+    """The RFP has a lane table, but the email or an attached document may name more lanes in prose (e.g. two
+    urgent lanes in the body, the rest in a PDF table). Claude reads the text for lanes; any whose airport pair
+    is not in the table are merged in, and a person confirms all the lanes next to the text before the RFP goes
+    on. With no extra lanes the table is used as is. Text lanes are never dropped silently."""
+    text = text.strip()[:MAX_CHARS]
+    job = get_job(job_id)
+    table = list(job.rows)
+    res = structured_call(
+        "lane_extraction",
+        LaneTextExtraction,
+        {"file_name": "the email and its attachments", "text": text},
+        node="column_mapper",
+        action="llm_check_text_lanes",
+        source_ref=_src(job),
+        thread_ref=thread_ref,
+        import_job_id=job_id,
+        email_message_id=email_message_id,
+    )
+    out = res.output
+    from_text = {} if out is None else {_pair(ln.origin, ln.destination): ln for ln in out.lanes}
+    in_table = {_pair(r["origin"], r["destination"]) for r in table}
+    extras = [ln for p, ln in from_text.items() if any(p) and p not in in_table]
+
+    if out is not None and not extras:
+        with session_scope() as s:
+            j = one(s, ImportJob, job_id)
+            j.extraction = {"text_lanes_checked": True, "extra_lanes": 0, "reason": out.reasoning}
+        record_step(
+            "column_mapper",
+            "text_lanes_checked",
+            source_ref=_src(job),
+            thread_ref=thread_ref,
+            import_job_id=job_id,
+            confidence=out.confidence,
+            reasoning=f"Checked the email and attachment text for lanes missing from the table: none "
+            f"({len(from_text)} lane(s) named in the text, all in the table).",
+        )
+        return get_job(job_id)
+
+    def table_row(r: dict) -> list[Any]:
+        # A table row without requirements takes what the text says about the same lane, if anything.
+        said = from_text.get(_pair(r["origin"], r["destination"]))
+        return [
+            r["origin"],
+            r["destination"],
+            r["tons"],
+            r["max_transit_days"],
+            r.get("requirements_text") or (said.requirements_text if said else None),
+        ]
+
+    grid = [table_row(r) for r in table] + [[getattr(ln, f) for f in LANE_FIELDS] for ln in extras]
+    sources = ["table"] * len(table) + ["text"] * len(extras)
+    if out is None:
+        reason = (
+            f"Claude could not check the email and attachment text for lanes missing from the table "
+            f"({res.error or 'no answer'}). The {len(table)} table lane(s) are below: check the text for "
+            "any others and add them."
+        )
+        confidence = 0.0
+    else:
+        pairs = ", ".join(f"{ln.origin or '?'} → {ln.destination or '?'}" for ln in extras)
+        reason = (
+            f"The table has {len(table)} lane(s); the email or attachment text names {len(extras)} more that "
+            f"are not in it ({pairs}). All {len(grid)} are below, the extra ones marked 'from text'. " + out.reasoning
+        )
+        confidence = out.confidence
+    skipped = len(job.validation_errors)
+    if skipped:
+        reason += (
+            f" Note: {skipped} table value(s) failed validation, so those rows are not listed; add them if needed."
+        )
+    with session_scope() as s:
+        j = one(s, ImportJob, job_id)
+        j.headers = LANE_FIELDS
+        j.mapping = {f: f for f in LANE_FIELDS}
+        j.mapping_methods = {f: MappingMethod.LLM.value for f in LANE_FIELDS}
+        j.mapping_confidence = {f: confidence for f in LANE_FIELDS}
+        j.mapping_reasoning = {f: reason for f in LANE_FIELDS}
+        j.sample_rows = [list(map(_jsonable, r)) for r in grid]
+        j.row_count = len(grid)
+        j.source_text = text
+        _validate_into(j, LANE_FIELDS, grid)
+        j.status = ImportStatus.NEEDS_MAPPING_REVIEW
+        j.extraction = {
+            "cannot_parse": out is None,
+            "reason": reason,
+            "confidence": confidence,
+            "auto_accepted": False,
+            "text_lanes_checked": True,
+            "merged": True,
+            "table_lanes": len(table),
+            "extra_lanes": len(extras),
+            "lane_sources": sources,
+        }
+    record_step(
+        "column_mapper",
+        "text_lanes_merged",
+        source_ref=_src(job),
+        thread_ref=thread_ref,
+        import_job_id=job_id,
+        email_message_id=email_message_id,
+        status=StepStatus.WAITING_FOR_HUMAN,
+        confidence=confidence,
+        threshold=job.threshold_used,
+        reasoning=reason + " A person confirms the lanes before the RFP goes on.",
+        output={"table_lanes": len(table), "extra_lanes": len(extras), "lanes": grid},
     )
     return get_job(job_id)
 

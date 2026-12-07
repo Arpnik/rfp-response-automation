@@ -41,6 +41,8 @@ export interface AppConfig {
   app_email: string | null;
   pricing_email: string | null;
   email_configured: boolean;
+  /** Uploads and email attachments over this size are refused or held for review. */
+  max_file_mb: number;
   email_provider: string | null;
   llm_configured: boolean;
   langfuse_host: string | null;
@@ -157,7 +159,18 @@ export interface ImportJob {
   flights_loaded: number | null;
   /** Set when the lanes were read by Claude from text with no table. */
   source_text: string | null;
-  extraction: { cannot_parse: boolean; reason: string; confidence: number; auto_accepted: boolean } | null;
+  extraction: {
+    cannot_parse: boolean;
+    reason: string;
+    confidence: number;
+    auto_accepted: boolean;
+    /** A lane table plus lanes found only in the email or document text, merged for review. */
+    merged?: boolean;
+    table_lanes?: number;
+    extra_lanes?: number;
+    /** Per row of sample_rows: where the lane came from. */
+    lane_sources?: ('table' | 'text')[];
+  } | null;
 }
 
 export interface Rfp {
@@ -434,6 +447,8 @@ export interface RfpEmail {
   to_address: string;
   subject: string;
   body_text: string;
+  /** Outbound emails: the HTML version that was sent. */
+  body_html?: string | null;
   at: string | null;
   /** Lanes the email names or priced; empty means it concerns the whole RFP. */
   lane_refs: string[];

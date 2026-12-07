@@ -2,12 +2,14 @@
 kickoff_approval (user decision) before the .ics invite is emailed."""
 
 from datetime import datetime
+from html import escape
 from pathlib import Path
 
 from sqlmodel import select
 
 from ai_workflows.integrations.calendar.kickoff import default_kickoff_time, parse_proposed_time, write_ics
 from ai_workflows.integrations.email.outbox import send_app_email
+from ai_workflows.integrations.email.templates import table_html
 from ai_workflows.nodes._common import mark_processed, resuming, wait_for_human
 from ai_workflows.nodes._proposal import shipper_address
 from ai_workflows.observability.steps import record_step
@@ -141,16 +143,27 @@ def send_kickoff_invite(rfp_id: int, proposal_id: int, reviewer: str, new_time: 
         when, ics_path, ref, rfp_ref, reply_to = m.scheduled_for, m.ics_ref, p.proposal_ref, rfp.rfp_ref, p.message_id
     if address is None:
         raise RuntimeError("Shipper is not active; nothing may be sent (D7).")
-    body = (
-        f"Hello,\n\nThank you for accepting proposal {ref}. We have scheduled a kickoff meeting for "
-        f"{when:%A %d %B %Y, %H:%M} UTC. The calendar invite is attached. If the time doesn't suit you, reply "
-        f"with a time that works and we will reschedule.\n\nKind regards,\nRFP Response Team"
+    html = (
+        f"<p>Hello,</p><p>Thank you for accepting proposal <b>{escape(ref)}</b>. We have scheduled a kickoff "
+        "meeting:</p>"
+        + table_html(
+            ["Meeting", "Details"],
+            [
+                ["Proposal", ref],
+                ["Date", f"{when:%A %d %B %Y}"],
+                ["Time", f"{when:%H:%M} UTC"],
+                ["Calendar invite", f"{ref}_kickoff.ics (attached)"],
+            ],
+        )
+        + "<p>If the time doesn't suit you, reply with a time that works and we will reschedule.</p>"
+        "<p>Kind regards,<br>RFP Response Team</p>"
     )
     send_app_email(
         OutboundEmail(
             to=address,
             subject=f"Kickoff meeting for proposal {ref}",
-            body=body,
+            body="",
+            html=html,
             in_reply_to=reply_to,
             references=[reply_to] if reply_to else [],
             attachments=[

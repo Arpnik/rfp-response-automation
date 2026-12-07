@@ -298,6 +298,8 @@ Only Docker is needed for the [quick start](#quick-start); the rest is for local
 | `TRIAGE_MIN_CONFIDENCE` | `0.85`: below it, an LLM answer goes to a person |
 | `EMAIL_POLL_SECONDS` | `30` |
 | `TRACE_LOG_DIR`, `TRACE_LOG_MAX_MB`, `TRACE_LOG_BACKUPS` | `logs/`, `10`, `5` |
+| `MAX_FILE_MB` | `25`: bigger uploads are refused; an email with a bigger attachment is held for review until labelled |
+| `MAX_EMAIL_ATTACHMENTS_MB` | `25`: all attachments of one outbound email together |
 
 Shippers are **not** configured anywhere; they are discovered from mail arriving in `APP_EMAIL`.
 

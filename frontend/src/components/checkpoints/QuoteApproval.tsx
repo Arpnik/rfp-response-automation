@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { money, priceError, serviceLabel } from '../../lib/format';
 import { Badge, Button, inputCls } from '../ui';
 import { Actions, ConfirmButton, EmailEditor, Notes, type CheckpointProps } from './common';
+import { textToHtml } from '../../lib/emailHtml';
 import { useDecide } from './useDecide';
 
 interface Fact {
@@ -27,12 +28,15 @@ export function QuoteApproval({ cp }: CheckpointProps) {
     proposal_ref: string;
     subject: string;
     body: string;
+    /** The email as HTML, lane table included: what the reviewer edits (older checkpoints: none). */
+    body_html?: string;
     lanes: Fact[];
     /** Code check of the draft against the stored facts (older checkpoints have none). */
     fact_problems?: string[];
   };
   const [subject, setSubject] = useState(p.subject);
-  const [body, setBody] = useState(p.body);
+  const [initialHtml] = useState(() => p.body_html || textToHtml(p.body));
+  const [html, setHtml] = useState<string | null>(null); // null until the body is edited
   const [prices, setPrices] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState('');
   const decide = useDecide(cp);
@@ -45,7 +49,8 @@ export function QuoteApproval({ cp }: CheckpointProps) {
   const priceEdits = Object.keys(changedPrices).length > 0;
   const errors = Object.fromEntries(Object.entries(prices).map(([id, v]) => [id, priceError(v)]));
   const invalid = p.lanes.filter((l) => errors[l.lane_id]);
-  const textEdited = subject !== p.subject || body !== p.body;
+  const textEdited = subject !== p.subject || html !== null;
+  const editProblems = html === null ? [] : laneProblems(html, p.lanes);
 
   return (
     <div className="space-y-3 text-sm">
@@ -130,7 +135,21 @@ export function QuoteApproval({ cp }: CheckpointProps) {
           </tbody>
         </table>
       </div>
-      <EmailEditor subject={subject} body={body} onSubject={setSubject} onBody={setBody} />
+      <EmailEditor subject={subject} initialHtml={initialHtml} onSubject={setSubject} onHtml={setHtml} />
+      {editProblems.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+        >
+          <b>Your edits no longer match the stored lanes.</b> To change a price, use the price fields above
+          (the email is then redrafted to match). You can still approve if the wording is intentional.
+          <ul className="mt-1 list-disc pl-5">
+            {editProblems.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <Notes value={notes} onChange={setNotes} />
       {invalid.length > 0 && (
         <p className="text-xs font-medium text-red-600">
@@ -162,7 +181,10 @@ export function QuoteApproval({ cp }: CheckpointProps) {
             onClick={() =>
               decide.mutate({
                 status: textEdited ? 'edited' : 'approved',
-                decision: { action: 'approve', ...(textEdited ? { subject, body } : {}) },
+                decision: {
+                  action: 'approve',
+                  ...(textEdited ? { subject, body_html: html ?? initialHtml } : {}),
+                },
                 notes,
               })
             }
@@ -184,4 +206,40 @@ export function QuoteApproval({ cp }: CheckpointProps) {
       </Actions>
     </div>
   );
+}
+
+/** Price forms that count as stating the stored price (1240 → "1,240.00", "1240", "1,240"). */
+function priceForms(price: number): string[] {
+  const forms = [
+    price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+    price.toFixed(2),
+    String(price),
+  ];
+  if (Number.isInteger(price)) forms.push(price.toLocaleString('en-US'));
+  return forms;
+}
+
+/**
+ * A quick check of the edited email against the stored facts, live while typing: each lane's reference
+ * is still there and each quoted lane's row still states its price. The backend's full check runs again
+ * on approval and is kept in the audit trail.
+ */
+function laneProblems(html: string, lanes: Fact[]): string[] {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const text = doc.body.textContent ?? '';
+  const rows = [...doc.querySelectorAll('tr')].map((r) => r.textContent ?? '');
+  const problems: string[] = [];
+  for (const l of lanes) {
+    if (!text.includes(l.lane_reference)) {
+      problems.push(`${l.lane_reference}: lane reference is no longer in the email.`);
+      continue;
+    }
+    if (!l.quoted || l.price_per_ton == null) continue;
+    const where = rows.find((r) => r.includes(l.lane_reference)) ?? text;
+    if (!priceForms(l.price_per_ton).some((f) => where.includes(f)))
+      problems.push(
+        `${l.lane_reference}: price ${money(l.price_per_ton, l.currency ?? 'USD')}/ton is not stated.`,
+      );
+  }
+  return problems;
 }

@@ -2,7 +2,7 @@
 DEV_EMAIL_INJECTION must be true). Each email is processed exactly like one read from the app inbox.
 
     uv run python data/samples/send.py rfp VARIANT [--from ADDRESS]
-        column, txt, docx, pdf, table-docx, table-pdf, letter, letter-file, vague
+        column, txt, docx, pdf, table-docx, table-pdf, letter, letter-file, vague, multi-leg
     uv run python data/samples/send.py pricing RFP-XXXX VARIANT
         full, missing, no-ref, invalid, sheet, table-docx, table-pdf, letter, garbled
     uv run python data/samples/send.py shipper RFP-XXXX VARIANT
@@ -55,8 +55,9 @@ def make_docx(path: Path, lines: list[str], table: list[list]) -> Path:
     return path
 
 
-def make_pdf(path: Path, lines: list[str], table: list[list]) -> Path:
-    """A one-page text PDF: some lines, then a ruled table (the lines let a table reader find the cells)."""
+def make_pdf(path: Path, lines: list[str], table: list[list], after: list[str] = ()) -> Path:
+    """A one-page text PDF: some lines, a ruled table (the lines let a table reader find the cells), then
+    optional free-text lines below it."""
 
     def esc(s: object) -> str:
         return str(s).replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
@@ -77,6 +78,10 @@ def make_pdf(path: Path, lines: list[str], table: list[list]) -> Path:
     bottom = top - len(table) * h
     ops += [f"{xs[0]} {top - r * h} m {xs[-1]} {top - r * h} l S" for r in range(len(table) + 1)]
     ops += [f"{x:.1f} {top} m {x:.1f} {bottom} l S" for x in xs]
+    y = bottom - 30
+    for line in after:
+        ops.append(f"BT /F1 11 Tf 50 {y} Td ({esc(line)}) Tj ET")
+        y -= 16
     stream = "\n".join(ops).encode("latin-1")
     objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -102,6 +107,36 @@ def build_rfp_tables() -> None:
     table = [LANE_HEAD] + [list(ln) for ln in LANES]
     make_docx(HERE / "rfp_table.docx", intro, table)
     make_pdf(HERE / "rfp_table.pdf", intro, table)
+
+
+# The multi-leg RFP: lanes picked so the selected route has 1, 2, 3, 4, and 5 legs (mock transit table).
+# Two are written in the email body, four in the PDF's table, and two in the PDF's text below the table.
+MULTI_LEG_TABLE = [
+    ("AMS", "DXB", 14.2, 15, "Dangerous goods handling"),
+    ("ATL", "BOG", 31.0, 14, "Fragile handling (ceramic parts)"),
+    ("AMS", "NRT", 9.8, 16, "Temperature controlled 2-8 C"),
+    ("ATL", "HKG", 40.0, 15, "Standard general cargo"),
+]
+
+
+def build_multi_leg_pdf() -> Path:
+    """data/samples/rfp_multi_leg.pdf: a lane table plus two more lanes as free text under it."""
+    intro = [
+        "Acme Freight - Air freight RFP, Q1 2027",
+        "Lanes 3 to 6. Please quote a price per ton for each lane.",
+    ]
+    after = [
+        "Two more lanes, not in the table above:",
+        "",
+        "Lane 7 - Amsterdam (AMS) to Dallas (DFW): 12 tons of vaccines. They need a continuous",
+        "2-8 C cold chain (temperature controlled) on every leg. Delivery within 18 days.",
+        "",
+        "Lane 8 - Atlanta (ATL) to Dubai (DXB): 6.5 tons of glass panels. The contents are fragile,",
+        "so fragile handling is required on every leg. We can accept up to 35 days in transit.",
+        "",
+        "Contact: Maya Chen, Acme Freight",
+    ]
+    return make_pdf(HERE / "rfp_multi_leg.pdf", intro, [LANE_HEAD] + [list(r) for r in MULTI_LEG_TABLE], after)
 
 
 def call(path: str, body: dict | None = None) -> dict:
@@ -149,6 +184,11 @@ def send_rfp(variant: str, sender: str) -> None:
             return inject(sender, "Maya Chen", subject, body, [HERE / "rfp_letter.txt"], "rfp_letter_file.eml.txt")
         body = "Hi,\n\nWe have a few shipments out of Asia next month. Can you send us some rates?\n\nMaya"
         return inject(sender, "Maya Chen", "RFP: rates please", body, [], "rfp_vague.eml.txt")
+    if variant == "multi-leg":  # lanes in the body, in a PDF table, and in the PDF's free text
+        letter = (HERE / "rfp_multi_leg_email.txt").read_text()
+        subject, _, body = letter.partition("\n\n")
+        files = [build_multi_leg_pdf()]
+        return inject(sender, "Maya Chen", subject.removeprefix("Subject: "), body, files, "rfp_multi_leg.eml.txt")
     if variant == "column":
         body = "Hi team,\n\nPlease quote the attached lanes; requirements are in the last column.\n\nMaya Chen"
         files = [HERE / "rfp_with_requirements.xlsx"]
@@ -254,7 +294,18 @@ def main() -> None:
     r = sub.add_parser("rfp")
     r.add_argument(
         "variant",
-        choices=["column", "txt", "docx", "pdf", "table-docx", "table-pdf", "letter", "letter-file", "vague"],
+        choices=[
+            "column",
+            "txt",
+            "docx",
+            "pdf",
+            "table-docx",
+            "table-pdf",
+            "letter",
+            "letter-file",
+            "vague",
+            "multi-leg",
+        ],
     )
     r.add_argument("--from", dest="sender", default=SHIPPER)
     for kind, choices in (

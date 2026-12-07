@@ -23,7 +23,7 @@ from ai_workflows.tools.triage.pipeline import TriageContext, TriageOutcome, tri
 from models.config.settings import get_settings
 from models.db.tables import EmailAttachment, EmailMessage, EmailTriageRow, Reference, ReviewItem, Rfp
 from models.domain.email import AttachmentData, InboundEmail
-from models.domain.enums import EmailLabel, StepStatus
+from models.domain.enums import EmailLabel, ReviewReason, StepStatus, TriageMethod
 from models.llm.outputs import EmailTriage
 
 
@@ -67,8 +67,35 @@ def thread_for_refs(refs: list[str]) -> str | None:
     return rfp_root(refs[0]) if refs[0].startswith("RFP-") else None
 
 
+def oversized_attachments(atts: list[EmailAttachment], limit: int) -> list[tuple[str, int]]:
+    """(file name, size in bytes) of each stored attachment over the size limit."""
+    from pathlib import Path
+
+    sizes = [(a.file_name, Path(a.stored_path).stat().st_size) for a in atts if Path(a.stored_path).exists()]
+    return [(name, size) for name, size in sizes if size > limit]
+
+
 def triage_email(email_id: int) -> TriageOutcome:
-    threshold = get_settings().triage_min_confidence
+    settings = get_settings()
+    threshold = settings.triage_min_confidence
+    with session_scope() as s:
+        row = one(s, EmailMessage, email_id)
+        atts = s.exec(select(EmailAttachment).where(EmailAttachment.email_message_id == email_id)).all()
+        too_big = oversized_attachments(list(atts), settings.max_file_bytes)
+    if too_big:
+        # Held for a person: nothing is read or sent to the LLM. Labelling it (e.g. as an RFP) processes it.
+        files = ", ".join(f"{name} ({size / 1024 / 1024:.1f} MB)" for name, size in too_big)
+        outcome = TriageOutcome(
+            label=EmailLabel.NEEDS_REVIEW,
+            method=TriageMethod.DETERMINISTIC,
+            rule="attachment_too_large",
+            reasoning=f"Attachment over the {settings.max_file_mb:g} MB limit: {files}. Held for review; "
+            "label the email (e.g. RFP) to process it with the attachment.",
+            threshold=threshold,
+            review_reason=ReviewReason.ATTACHMENT_TOO_LARGE,
+        )
+        save_triage(email_id, outcome, decided_by="agent")
+        return outcome
     with session_scope() as s:
         row = one(s, EmailMessage, email_id)
         atts = s.exec(select(EmailAttachment).where(EmailAttachment.email_message_id == email_id)).all()

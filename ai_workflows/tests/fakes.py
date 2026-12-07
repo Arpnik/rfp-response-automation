@@ -73,11 +73,12 @@ def smart_responder(system: str, user: str):
                 )
             )
         return {"lanes": out}
-    if "RFP that has no table" in system:
+    if "text of an air-freight RFP" in system:
         text = user.split("<<<", 1)[1].rsplit(">>>", 1)[0]
         lanes = []
         for line in text.splitlines():
-            m = _re.search(r"\b([A-Z]{3}) to ([A-Z]{3})\b", line)
+            # "MEX to CDG", or "Mexico City (MEX) to Paris (CDG)"
+            m = _re.search(r"\b([A-Z]{3})\)? to (?:[A-Za-z .]+\()?([A-Z]{3})\b", line)
             if not m:
                 continue
             tons = _re.search(r"(\d+(?:\.\d+)?) tons", line)

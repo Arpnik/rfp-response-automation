@@ -13,6 +13,7 @@ MAX_CHARS = 20_000  # a request is a page or two; this keeps a huge attachment f
 def document_text(file_name: str, content: bytes) -> str | None:
     """The file's text, or None if it isn't a supported document or can't be read (e.g. a scanned PDF)."""
     name = file_name.lower()
+    kind = next((ext for ext in TEXT_EXT if name.endswith(ext)), None)
     try:
         if name.endswith(".txt"):
             text = content.decode("utf-8", errors="replace")
@@ -29,7 +30,8 @@ def document_text(file_name: str, content: bytes) -> str | None:
         else:
             return None
     except Exception as e:  # corrupt or encrypted file: the email body is still used
-        log.warning("Could not read %s: %s", file_name, e)
+        # The file name and the parser's message come from the sender, so neither is logged (log injection).
+        log.warning("Could not read an attached %s document (%s)", kind, type(e).__name__)
         return None
     text = text.strip()
     return text[:MAX_CHARS] or None

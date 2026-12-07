@@ -11,6 +11,7 @@ from typing import Protocol
 
 from ai_workflows.integrations.email import config as cfg
 from ai_workflows.integrations.email.config import MailServer, mail_server
+from ai_workflows.tools.imports.filenames import safe_file_name
 from models.domain.email import AttachmentData, InboundEmail
 
 
@@ -63,7 +64,9 @@ def parse_message(raw: bytes, folder: str = cfg.INBOX_FOLDER, *, in_spam: bool =
         payload = part.get_payload(decode=True) or b""
         attachments.append(
             AttachmentData(
-                file_name=part.get_filename() or "attachment", content_type=part.get_content_type(), content=payload
+                file_name=safe_file_name(part.get_filename(), "attachment"),
+                content_type=part.get_content_type(),
+                content=payload,
             )
         )
     auth = parse_auth_results(str(msg.get("Authentication-Results", "")) or None)

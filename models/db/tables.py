@@ -82,6 +82,7 @@ class EmailMessage(SQLModel, table=True):
     to_address: str
     subject: str = ""
     body_text: str = _text()
+    body_html: str | None = Field(default=None, sa_column=Column(Text, nullable=True))  # outbound only
     raw_headers: dict[str, str] = _json(dict)
     raw_source_path: str | None = None
     received_at: datetime | None = _ts()
@@ -277,7 +278,8 @@ class Proposal(SQLModel, table=True):
     proposal_ref: str = Field(unique=True, index=True)
     status: str  # ProposalStatus
     subject: str = ""
-    body: str = _text()
+    body: str = _text()  # plain-text copy of body_html
+    body_html: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     sent_at: datetime | None = _ts()
     last_sent_at: datetime | None = _ts()
     last_reply_at: datetime | None = _ts()

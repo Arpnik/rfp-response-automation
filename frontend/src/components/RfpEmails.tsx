@@ -89,9 +89,13 @@ function EmailRow({ email: e, laneRef }: { email: RfpEmail; laneRef?: string | n
           {!laneRef && e.lane_refs.length > 0 && (
             <div className="mb-1 text-slate-500">Lanes: {e.lane_refs.join(', ')}</div>
           )}
-          <pre className="max-h-72 overflow-auto rounded bg-slate-50 p-2 font-sans text-xs whitespace-pre-wrap text-slate-700">
-            {e.body_text || '—'}
-          </pre>
+          {e.body_html ? (
+            <HtmlEmail html={e.body_html} title={e.subject} />
+          ) : (
+            <pre className="max-h-72 overflow-auto rounded bg-slate-50 p-2 font-sans text-xs whitespace-pre-wrap text-slate-700">
+              {e.body_text || '—'}
+            </pre>
+          )}
           {e.attachments.length > 0 && (
             <div className="mt-2">
               <Attachments items={e.attachments} compact />
@@ -105,5 +109,26 @@ function EmailRow({ email: e, laneRef }: { email: RfpEmail; laneRef?: string | n
         </div>
       )}
     </li>
+  );
+}
+
+/**
+ * An HTML email as it was sent, tables included. Rendered in a sandboxed frame (no scripts, no access to
+ * the app), so the email's markup and styles can't affect the page; the frame grows to fit its content.
+ */
+function HtmlEmail({ html, title }: { html: string; title: string }) {
+  const [height, setHeight] = useState(240);
+  return (
+    <iframe
+      title={`Email: ${title}`}
+      sandbox="allow-same-origin"
+      srcDoc={html}
+      className="w-full rounded border border-slate-200 bg-white"
+      style={{ height }}
+      onLoad={(ev) => {
+        const doc = ev.currentTarget.contentDocument;
+        if (doc) setHeight(Math.min(doc.documentElement.scrollHeight + 4, 640));
+      }}
+    />
   );
 }

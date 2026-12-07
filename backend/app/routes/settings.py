@@ -187,6 +187,7 @@ def config(s: Session = Depends(get_session)) -> dict:
         "app_email": st.app_email or None,
         "pricing_email": st.pricing_email or None,
         "email_configured": bool(st.app_email and st.app_email_password),
+        "max_file_mb": st.max_file_mb,
         "email_provider": _provider_label(),
         "llm_configured": bool(st.anthropic_api_key),
         "langfuse_host": st.langfuse_host if st.langfuse_enabled else None,

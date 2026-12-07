@@ -5,7 +5,7 @@ Approval: Checkpoint 1 (route plan) is the recorded approval for this email (D7)
 
 from ai_workflows.integrations.email.outbox import send_app_email
 from ai_workflows.nodes._common import set_rfp
-from ai_workflows.nodes._pricing import lane_csv, lane_rows, lane_table_text, priceable_lanes
+from ai_workflows.nodes._pricing import lane_csv, lane_rows, lane_table_text, priceable_lanes, pricing_email_html
 from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import now, pricing_request_for
 from models.config.settings import get_settings
@@ -14,17 +14,6 @@ from models.domain.email import OutboundEmail
 from models.domain.enums import RfpStatus
 from models.workflow.state import RfpWorkflowState
 
-INTRO = """Hello Pricing team,
-
-Please quote a price per metric ton (USD) for each lane below. Each lane has its own lane reference.
-Partial replies are fine: send prices for some lanes now and the rest later. Please keep the lane
-reference next to each price. Either reply to this same email, or if you write a new email, keep the
-reference in its subject line. A CSV with the same lanes
-is attached; you may fill in its price_per_ton column and send it back instead.
-
-Lane reference | Route | Tons | Services | Transit
-"""
-
 
 def send_pricing_requests(state: RfpWorkflowState) -> dict:
     with session_scope() as s:
@@ -32,12 +21,18 @@ def send_pricing_requests(state: RfpWorkflowState) -> dict:
         rows = lane_rows(s, lanes)
     if not rows:
         return {}
-    body = INTRO + lane_table_text(rows) + "\n\nThank you,\nRFP Response Team"
+    html = pricing_email_html(
+        f"Please quote a price per metric ton (USD) for each of the <b>{len(rows)} lane(s)</b> below. "
+        "Each lane has its own lane reference.",
+        rows,
+        state.rfp_ref,
+    )
     msg = send_app_email(
         OutboundEmail(
             to=get_settings().pricing_email,
             subject=f"Pricing request: {len(rows)} lane(s)",
-            body=body,
+            body="",
+            html=html,
             attachments=[lane_csv(rows, f"{state.rfp_ref}_pricing_request.csv")],
         ),
         reference=state.rfp_ref,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentStep } from '../api/types';
+import { textToHtml } from './emailHtml';
 import { confidenceTone, humanize, mergeStep, priceError, relativeTime } from './format';
 
 const step = (id: number, action = 'a'): AgentStep =>
@@ -50,5 +51,11 @@ describe('priceError', () => {
     expect(priceError('0')).toMatch(/greater than 0/);
     expect(priceError('-10')).toMatch(/greater than 0/);
     expect(priceError('abc')).toBe('Not a number');
+  });
+});
+
+describe('textToHtml', () => {
+  it('escapes markup and keeps paragraphs and line breaks', () => {
+    expect(textToHtml('Hi <b>\n\nLine 1\nLine 2')).toBe('<p>Hi &lt;b&gt;</p><p>Line 1<br>Line 2</p>');
   });
 });

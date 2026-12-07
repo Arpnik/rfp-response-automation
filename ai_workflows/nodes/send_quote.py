@@ -1,6 +1,7 @@
 """send_quote: email the approved quote to the approved shipper address; record the sent time."""
 
 from ai_workflows.integrations.email.outbox import send_app_email
+from ai_workflows.integrations.email.templates import text_to_html
 from ai_workflows.nodes._pricing import lane_csv
 from ai_workflows.nodes._proposal import lane_facts, shipper_address
 from ai_workflows.persistence.db import session_scope
@@ -28,7 +29,7 @@ def send_quote(state: RfpWorkflowState) -> dict:
         facts = lane_facts(s, state.rfp_id)
         orig = s.get(EmailMessage, rfp.email_message_id) if rfp.email_message_id else None
         in_reply_to = orig.message_id if orig else None
-        subject, body = p.subject, p.body
+        subject, html = p.subject, p.body_html or text_to_html(p.body)
     rows = [
         {
             "lane_reference": f["lane_reference"],
@@ -49,7 +50,8 @@ def send_quote(state: RfpWorkflowState) -> dict:
         OutboundEmail(
             to=address,
             subject=subject,
-            body=body,
+            body="",
+            html=html,
             in_reply_to=in_reply_to,
             references=[in_reply_to] if in_reply_to else [],
             attachments=[lane_csv(rows, f"{state.proposal_ref}_quote.csv")],

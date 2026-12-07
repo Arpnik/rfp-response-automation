@@ -39,6 +39,8 @@ def build_message(sender: str, email: OutboundEmail, display_name: str | None = 
     for k, v in email.reference_headers.items():
         msg[k] = v
     msg.set_content(email.body)
+    if email.html:
+        msg.add_alternative(email.html, subtype="html")
     for a in email.attachments:
         maintype, _, subtype = a.content_type.partition("/")
         msg.add_attachment(
