@@ -37,6 +37,36 @@ def build_graph(flights: Iterable[Flight]) -> dict[str, list[Flight]]:
 # Safety cap on routes listed (and stored) per lane. Real lanes stay far below it; it only matters for a very
 # loose day limit with many legs allowed. The best route is never lost to it (see route_lane).
 MAX_CANDIDATES = 500
+MAX_STEPS = 200_000  # hard limit on search work per lane, so no lane can stall planning
+
+
+def _distances_to(graph: Graph, destination: str) -> tuple[dict[str, int], dict[str, int]]:
+    """For every airport: the fewest legs, and the fewest days, still needed to reach the destination."""
+    import heapq
+
+    back: dict[str, list[Flight]] = defaultdict(list)
+    for fs in graph.values():
+        for f in fs:
+            back[f.destination].append(f)
+    legs = {destination: 0}
+    queue = [destination]
+    for node in queue:  # breadth-first, backwards
+        for f in back.get(node, []):
+            if f.origin not in legs:
+                legs[f.origin] = legs[node] + 1
+                queue.append(f.origin)
+    days = {destination: 0}
+    heap = [(0, destination)]
+    while heap:  # Dijkstra, backwards
+        dist, node = heapq.heappop(heap)
+        if dist > days.get(node, dist):
+            continue
+        for f in back.get(node, []):
+            nd = dist + f.transit_days
+            if nd < days.get(f.origin, nd + 1):
+                days[f.origin] = nd
+                heapq.heappush(heap, (nd, f.origin))
+    return legs, days
 
 
 def enumerate_paths(
@@ -50,29 +80,43 @@ def enumerate_paths(
     """Simple paths (no repeated airport) from origin to destination with at most max_legs legs.
 
     The number of paths grows quickly with the leg limit (about 3.5x per extra leg on the mock table), so:
-    a path is dropped as soon as its transit days exceed max_days (it can never qualify), and paths are found
-    by leg count (1 leg, then 2, ...) up to `limit`, so the routes the ranking prefers come first.
+    - a path is dropped as soon as it can no longer arrive within max_legs legs or max_days days, using the
+      fewest legs and days still needed from each airport (precomputed backwards from the destination);
+    - paths are found by leg count (1 leg, then 2, ...) up to `limit`, so the routes the ranking prefers
+      come first;
+    - the search stops after MAX_STEPS steps whatever happens.
     """
     out: list[list[Flight]] = []
     if origin == destination:
         return out
+    to_legs, to_days = _distances_to(graph, destination)
+    if origin not in to_legs or to_legs[origin] > max_legs:
+        return out
+    if max_days is not None and to_days[origin] > max_days:
+        return out
+    steps = 0
 
     def walk(node: str, path: list[Flight], visited: set[str], days: int, legs: int) -> None:
+        nonlocal steps
         for f in graph.get(node, []):
-            if len(out) >= limit:
+            steps += 1
+            if len(out) >= limit or steps > MAX_STEPS:
                 return
-            if f.destination in visited or (max_days is not None and days + f.transit_days > max_days):
+            nxt_node, d, used = f.destination, days + f.transit_days, len(path) + 1
+            if nxt_node in visited or nxt_node not in to_legs or used + to_legs[nxt_node] > legs:
+                continue
+            if max_days is not None and d + to_days[nxt_node] > max_days:
                 continue
             nxt = [*path, f]
-            if len(nxt) == legs:
-                if f.destination == destination:
+            if used == legs:
+                if nxt_node == destination:
                     out.append(nxt)
-            elif f.destination != destination:
-                walk(f.destination, nxt, visited | {f.destination}, days + f.transit_days, legs)
+            elif nxt_node != destination:
+                walk(nxt_node, nxt, visited | {nxt_node}, d, legs)
 
-    for legs in range(1, max_legs + 1):  # shortest routes first
+    for legs in range(to_legs[origin], max_legs + 1):  # shortest routes first
         walk(origin, [], {origin}, 0, legs)
-        if len(out) >= limit:
+        if len(out) >= limit or steps > MAX_STEPS:
             break
     return out
 
