@@ -147,3 +147,47 @@ def test_tables_are_read_from_word_pdf_and_txt(tmp_path):
     assert has_price_table("p.docx", b.make_docx(tmp_path / "p.docx", [], prices).read_bytes())
     assert not has_price_table("letter.pdf", _pdf("Thanks for your request"))  # a PDF without a price table
     assert not has_price_table("logo.png", b"\x89PNG")
+
+
+def test_keyword_rules_see_every_service_in_a_sentence():
+    from ai_workflows.tools.requirements.keywords import apply_keyword_rules
+    from models.domain.enums import Service as S
+
+    # The reported case: two services in one sentence, one of them hedged. The rules must not decide on half of it.
+    kw = apply_keyword_rules(
+        "Temperature-controlled handling is preferred where possible, with careful handling throughout transit.", "L7"
+    )
+    assert not kw.decided
+    assert set(kw.candidates) == {S.TEMPERATURE_CONTROLLED_2_8C, S.FRAGILE_HANDLING}
+    # Several services stated plainly in one sentence: all found, decided.
+    kw = apply_keyword_rules("Dangerous goods and oversized pieces, with careful handling on every leg.", "L1")
+    assert kw.decided and set(kw.services) == {S.DANGEROUS_GOODS, S.OVERSIZED_CARGO, S.FRAGILE_HANDLING}
+    # A known service next to a request the rules can't place: not decided on the known one alone.
+    kw = apply_keyword_rules("Dangerous goods, keep it cool", "L2")
+    assert not kw.decided and kw.candidates == [S.DANGEROUS_GOODS]
+    # Unchanged: plain single requests still decide.
+    assert apply_keyword_rules("Please arrange dangerous-goods handling on every leg.", "L3").services == [
+        S.DANGEROUS_GOODS
+    ]
+
+
+def test_claude_can_return_several_services_and_unsure_ones_per_lane():
+    from models.domain.enums import Service as S
+    from models.llm.outputs import RequirementExtraction
+
+    schema = RequirementExtraction.model_json_schema()
+    for f in ("required_services", "possible_services"):
+        assert schema["properties"][f]["type"] == "array"  # a list of fixed services, not one label
+    x = RequirementExtraction.model_validate(
+        {
+            "confidence": 0.6,
+            "reasoning": "r",
+            "lane_reference": "L7",
+            "required_services": ["FRAGILE_HANDLING", "DANGEROUS_GOODS", "FRAGILE_HANDLING"],
+            "possible_services": ["TEMPERATURE_CONTROLLED_2_8C", "FRAGILE_HANDLING"],
+            "notes": None,
+            "ambiguous_phrases": ["preferred where possible"],
+        }
+    )
+    assert x.required_services == [S.FRAGILE_HANDLING, S.DANGEROUS_GOODS]  # duplicates dropped
+    assert x.possible_services == [S.TEMPERATURE_CONTROLLED_2_8C]  # never both required and possible

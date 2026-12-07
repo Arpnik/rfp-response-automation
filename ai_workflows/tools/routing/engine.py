@@ -34,25 +34,74 @@ def build_graph(flights: Iterable[Flight]) -> dict[str, list[Flight]]:
     return graph
 
 
-def enumerate_paths(graph: Graph, origin: str, destination: str, max_legs: int) -> list[list[Flight]]:
-    """All simple paths (no repeated airport) from origin to destination with at most max_legs legs."""
-    out: list[list[Flight]] = []
+# Safety cap on routes listed (and stored) per lane. Real lanes stay far below it; it only matters for a very
+# loose day limit with many legs allowed. The best route is never lost to it (see route_lane).
+MAX_CANDIDATES = 500
 
-    def walk(node: str, path: list[Flight], visited: set[str]) -> None:
-        if len(path) >= max_legs:
-            return
+
+def enumerate_paths(
+    graph: Graph,
+    origin: str,
+    destination: str,
+    max_legs: int,
+    max_days: int | None = None,
+    limit: int = MAX_CANDIDATES,
+) -> list[list[Flight]]:
+    """Simple paths (no repeated airport) from origin to destination with at most max_legs legs.
+
+    The number of paths grows quickly with the leg limit (about 3.5x per extra leg on the mock table), so:
+    a path is dropped as soon as its transit days exceed max_days (it can never qualify), and paths are found
+    by leg count (1 leg, then 2, ...) up to `limit`, so the routes the ranking prefers come first.
+    """
+    out: list[list[Flight]] = []
+    if origin == destination:
+        return out
+
+    def walk(node: str, path: list[Flight], visited: set[str], days: int, legs: int) -> None:
         for f in graph.get(node, []):
-            if f.destination in visited:
+            if len(out) >= limit:
+                return
+            if f.destination in visited or (max_days is not None and days + f.transit_days > max_days):
                 continue
             nxt = [*path, f]
-            if f.destination == destination:
-                out.append(nxt)
-            else:
-                walk(f.destination, nxt, visited | {f.destination})
+            if len(nxt) == legs:
+                if f.destination == destination:
+                    out.append(nxt)
+            elif f.destination != destination:
+                walk(f.destination, nxt, visited | {f.destination}, days + f.transit_days, legs)
 
-    if origin != destination:
-        walk(origin, [], {origin})
+    for legs in range(1, max_legs + 1):  # shortest routes first
+        walk(origin, [], {origin}, 0, legs)
+        if len(out) >= limit:
+            break
     return out
+
+
+def fastest_path(
+    graph: Graph, origin: str, destination: str, max_legs: int, services: Iterable[Service] = ()
+) -> list[Flight] | None:
+    """The quickest route within max_legs, ignoring the lane's day limit (and only over flights offering
+    every given service). Used to explain an infeasible lane: "the fastest route takes N days"."""
+    need = set(services) - BASELINE_SERVICES
+    frontier: dict[str, tuple[int, list[Flight]]] = {origin: (0, [])}
+    best: tuple[int, list[Flight]] | None = None
+    for _ in range(max_legs):
+        nxt: dict[str, tuple[int, list[Flight]]] = {}
+        for node, (days, path) in frontier.items():
+            seen = {origin, *(f.destination for f in path)}
+            for f in graph.get(node, []):
+                if f.destination in seen or not need <= set(f.services):
+                    continue
+                d = days + f.transit_days
+                if f.destination == destination:
+                    if best is None or d < best[0]:
+                        best = (d, [*path, f])
+                elif f.destination not in nxt or d < nxt[f.destination][0]:
+                    nxt[f.destination] = (d, [*path, f])
+        frontier = nxt
+        if not frontier:
+            break
+    return best[1] if best else None
 
 
 def evaluate_path(path: list[Flight], lane: LaneRequest) -> Route:
@@ -91,9 +140,20 @@ def plan_lane(flights: Iterable[Flight], lane: LaneRequest, settings: RoutingSet
 def route_lane(graph: Graph, lane: LaneRequest, settings: RoutingSettings) -> RoutePlan:
     """Route one lane over a prebuilt adjacency map (the app passes the in-memory transit graph)."""
     key = _sort_key(settings.priority)
-    candidates = [
-        evaluate_path(p, lane) for p in enumerate_paths(graph, lane.origin, lane.destination, settings.max_legs)
-    ]
+    o, d, legs, days = lane.origin, lane.destination, settings.max_legs, lane.max_transit_days
+    need = set(lane.required_services) - BASELINE_SERVICES
+    # Routes using only flights that offer every requested service come first, so the candidate cap can never
+    # crowd out a route that qualifies; then the other routes within the day limit (the near misses).
+    usable = {a: [f for f in fs if need <= set(f.services)] for a, fs in graph.items()} if need else graph
+    paths = enumerate_paths(usable, o, d, legs, max_days=days)
+    if need:
+        paths += [p for p in enumerate_paths(graph, o, d, legs, max_days=days) if p not in paths]
+    # Always kept: the quickest route, and the quickest offering every service. They make "shortest transit
+    # first" exact whatever the cap, and show an infeasible lane how close it came (even over the day limit).
+    for extra in (fastest_path(graph, o, d, legs), fastest_path(graph, o, d, legs, need)):
+        if extra and extra not in paths:
+            paths.append(extra)
+    candidates = [evaluate_path(p, lane) for p in paths]
     candidates.sort(key=key)
     feasible = [r for r in candidates if r.feasible]
     rule = f"{RULE_TEXT[settings.priority]}; at most {settings.max_legs} leg(s); every requested service on every leg"

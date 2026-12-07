@@ -14,7 +14,7 @@ from ai_workflows.integrations.email import outbox
 from ai_workflows.integrations.email.inbox import process_inbound
 from ai_workflows.llm.client import set_llm_factory
 from ai_workflows.tests.conftest import APP, PRICING
-from ai_workflows.tests.fakes import FakeLLM, FakeSender, smart_responder
+from ai_workflows.tests.fakes import FakeLLM, FakeSender, _json_after, decision, smart_responder
 from ai_workflows.tools.imports.service import create_import, load_transit_table
 from models.db.tables import (
     AgentStepRow,
@@ -715,3 +715,59 @@ def test_a_lane_with_a_blank_requirements_cell_is_read_from_the_email(world):
         lanes = {ln.seq: ln for ln in s.exec(select(Lane)).all()}
     assert lanes[2].parsed_requirements == ["STANDARD_GENERAL_CARGO"]
     assert lanes[1].parsed_requirements == ["DANGEROUS_GOODS"]  # a lane with its own note still uses it
+
+
+def _rfp_with_one_hedged_lane(runner, engine, auto: bool, tag: str):
+    """An RFP whose single lane is confidently read but has a hedged service (required + possible)."""
+    from ai_workflows.persistence.repo import set_setting
+    from models.config.user_settings import AUTO_APPROVE_ROUTE_PLAN_KEY
+    from models.db.tables import ShipperAddress
+
+    def responder(system, user):
+        if "special services the shipper requires" in system:
+            ref = _json_after(user, "Lanes (JSON")[0]["lane_reference"]
+            return {
+                "lanes": [
+                    decision(
+                        0.9,
+                        "careful handling is clear; temperature control is only preferred",
+                        lane_reference=ref,
+                        required_services=["FRAGILE_HANDLING"],
+                        possible_services=["TEMPERATURE_CONTROLLED_2_8C"],
+                        notes=None,
+                        ambiguous_phrases=["temperature-controlled handling is preferred where possible"],
+                    )
+                ]
+            }
+        return smart_responder(system, user)
+
+    set_llm_factory(lambda: FakeLLM(responder))
+    with Session(engine) as s:
+        set_setting(s, AUTO_APPROVE_ROUTE_PLAN_KEY, "true" if auto else "false", "test")
+        if not s.exec(select(Shipper)).first():
+            sh = Shipper(name="Acme", status="active")
+            s.add(sh)
+            s.flush()
+            s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    note = "Temperature-controlled handling is preferred where possible, with careful handling throughout transit."
+    csv = f'origin,destination,tons,max_transit_days,requirements\nDXB,MIA,38.8,9,"{note}"\n'.encode()
+    att = AttachmentData(file_name="l.csv", content=csv)
+    process_inbound(inbound(SHIPPER, "RFP", "Lanes attached.", f"<{tag}@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp).order_by(col(Rfp.id).desc())).first()
+        lane = s.exec(select(Lane).where(Lane.rfp_id == rfp.id)).one()
+    return rfp, lane
+
+
+def test_auto_mode_takes_required_and_possible_services_when_confident(world):
+    runner, _sender, engine = world
+    rfp, lane = _rfp_with_one_hedged_lane(runner, engine, auto=True, tag="a1")
+    assert set(lane.parsed_requirements) == {"FRAGILE_HANDLING", "TEMPERATURE_CONTROLLED_2_8C"}
+    assert lane.requirements_method == "llm_auto"
+    assert pending(engine, rfp.id, "requirement_confirmation") is None  # no wait for a person
+
+    rfp, lane = _rfp_with_one_hedged_lane(runner, engine, auto=False, tag="a2")  # auto mode off: a person confirms
+    cp = pending(engine, rfp.id, "requirement_confirmation")
+    assert cp is not None
+    assert set(cp.payload["lanes"][0]["proposed_services"]) == {"FRAGILE_HANDLING", "TEMPERATURE_CONTROLLED_2_8C"}

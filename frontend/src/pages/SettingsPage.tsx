@@ -7,7 +7,6 @@ import { Badge, Button, Card, Empty, ErrorBox, Field, InfoTip, Loading, Toggle }
 import { formatTime } from '../lib/format';
 import { usePanel } from '../lib/panel';
 import { useReviewer } from '../lib/reviewer';
-import { Combobox } from '../components/Combobox';
 
 export function SettingsPage() {
   const { setFocus } = usePanel();
@@ -49,6 +48,44 @@ export function SettingsPage() {
   );
 }
 
+const MAX_LEGS = 15; // matches MAX_LEGS_LIMIT in models/config/user_settings.py
+
+/** − / + counter for the leg limit, kept within 1..MAX_LEGS. */
+function LegCounter({ value, onChange }: { value: number; onChange: (n: number) => void }) {
+  const set = (n: number) => onChange(Math.min(MAX_LEGS, Math.max(1, n)));
+  const btn =
+    'flex h-9 w-9 items-center justify-center text-lg text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:bg-transparent';
+  return (
+    <div className="inline-flex items-stretch overflow-hidden rounded-md border border-slate-300 bg-white">
+      <button
+        type="button"
+        className={btn}
+        aria-label="Fewer legs"
+        disabled={value <= 1}
+        onClick={() => set(value - 1)}
+      >
+        −
+      </button>
+      <span
+        className="flex w-12 items-center justify-center border-x border-slate-300 text-sm font-medium tabular-nums"
+        aria-live="polite"
+        aria-label={`Maximum legs: ${value}`}
+      >
+        {value}
+      </span>
+      <button
+        type="button"
+        className={btn}
+        aria-label="More legs"
+        disabled={value >= MAX_LEGS}
+        onClick={() => set(value + 1)}
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
 /** Auto mode switch in the page header: saves as soon as it is flipped (the routing form keeps its own Save). */
 function AutoModeToggle({ current }: { current: RoutingSettings }) {
   const { reviewer } = useReviewer();
@@ -70,6 +107,11 @@ function AutoModeToggle({ current }: { current: RoutingSettings }) {
         <InfoTip label="What auto mode does">
           <b className="text-white">Auto mode</b> approves the route plan for you when every lane gets a route
           that meets all its requested services and its maximum transit time.
+          <br />
+          <br />
+          When Claude is confident (at or above the threshold), it also skips two reviews: lanes read from a
+          file with no table, and a lane's services when the text is ambiguous (every required and possible
+          service is used).
           <br />
           <br />
           It never skips anything uncertain: low LLM confidence, an unclear or invalid price, a lane with no
@@ -125,14 +167,9 @@ function RoutingForm({ current }: { current: RoutingSettings }) {
         </Field>
         <Field
           label="Maximum legs per route"
-          hint="1 = direct flights only. More legs find more routes but can be slower."
+          hint={`From 1 (direct flights only) to ${MAX_LEGS}. More legs can find more routes.`}
         >
-          <Combobox
-            className="w-24"
-            value={String(maxLegs)}
-            onChange={(v) => setMaxLegs(Number(v))}
-            options={[1, 2, 3, 4].map((n) => ({ value: String(n), label: String(n) }))}
-          />
+          <LegCounter value={maxLegs} onChange={setMaxLegs} />
         </Field>
         <ErrorBox error={m.error} />
         <div className="flex items-center gap-3">

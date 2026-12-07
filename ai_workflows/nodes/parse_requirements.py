@@ -9,7 +9,7 @@ from ai_workflows.llm.client import structured_call
 from ai_workflows.nodes._common import resuming, wait_for_human
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
-from ai_workflows.persistence.repo import lanes_for, one
+from ai_workflows.persistence.repo import lanes_for, one, routing_settings
 from ai_workflows.tools.requirements.keywords import apply_keyword_rules
 from models.config.settings import get_settings
 from models.db.tables import Lane, Rfp
@@ -63,6 +63,7 @@ def _parse_all(state: RfpWorkflowState) -> list[dict]:
             for ln in lanes_for(s, state.rfp_id)
         ]
         request = (one(s, Rfp, state.rfp_id).raw_text or "").strip()
+        auto = routing_settings(s).auto_approve_route_plan
     flagged: list[dict] = []
     for start in range(0, len(lanes), BATCH_SIZE):
         batch = lanes[start : start + BATCH_SIZE]
@@ -112,6 +113,27 @@ def _parse_all(state: RfpWorkflowState) -> list[dict]:
                         f"{sorted(s.value for s in out.required_services)}."
                     )
             services = [sv.value for sv in (out.required_services if out else kw.services)]
+            # Every service Claude or the keyword rules found (a note can ask for several): pre-ticked for a
+            # reviewer, or used as is in auto mode. Standard cargo is dropped next to a special service.
+            sources: dict[str, list[str]] = {}
+            for sv in services:
+                sources.setdefault(sv, []).append("Claude")
+            for sv in out.possible_services if out else []:
+                sources.setdefault(sv.value, []).append("Claude (unsure)")
+            for sv in kw.candidates:
+                sources.setdefault(sv.value, []).append("keyword rules")
+            if len(sources) > 1:
+                sources.pop(Service.STANDARD_GENERAL_CARGO.value, None)
+            auto_note = ""
+            if problems and auto and out is not None and out.confidence >= threshold:
+                # Auto mode: Claude is confident, so take every service found (required and possible) without
+                # waiting for a person. The reasons it would have been reviewed are kept in the step.
+                services = list(sources)
+                auto_note = (
+                    f" Auto mode: used every service found ({', '.join(services) or 'none'}) without review; "
+                    + (" ".join(problems))
+                )
+                problems = []
             with session_scope() as s:
                 lane = one(s, Lane, lane_id)
                 lane.parsed_requirements = services
@@ -119,7 +141,7 @@ def _parse_all(state: RfpWorkflowState) -> list[dict]:
                 lane.requirements_confidence = out.confidence if out else None
                 lane.ambiguous_phrases = out.ambiguous_phrases if out else []
                 lane.keyword_services = [sv.value for sv in kw.services] if kw.decided else None
-                lane.requirements_method = "llm" if out else "keyword"
+                lane.requirements_method = ("llm_auto" if auto_note else "llm") if out else "keyword"
             record_step(
                 "parse_requirements",
                 "lane_requirements",
@@ -129,6 +151,7 @@ def _parse_all(state: RfpWorkflowState) -> list[dict]:
                 reasoning=(
                     f"{out.reasoning} Keyword cross-check: "
                     + ("agrees." if kw.decided and not problems else kw.reasoning)
+                    + auto_note
                     if out
                     else f"The LLM gave no answer for this lane, so a person must confirm. {kw.reasoning}"
                 ),
@@ -137,6 +160,7 @@ def _parse_all(state: RfpWorkflowState) -> list[dict]:
                 threshold=threshold,
                 output={
                     "services": services,
+                    "possible_services": [sv.value for sv in out.possible_services] if out else [],
                     "notes": out.notes if out else None,
                     "keyword_services": [sv.value for sv in kw.services] if kw.decided else None,
                     "needs_confirmation": bool(problems),
@@ -149,7 +173,8 @@ def _parse_all(state: RfpWorkflowState) -> list[dict]:
                         "lane_id": lane_id,
                         "lane_ref": ref,
                         "text": text,
-                        "proposed_services": services,
+                        "proposed_services": list(sources),
+                        "sources": sources,
                         "notes": out.notes if out else None,
                         "problems": problems,
                     }

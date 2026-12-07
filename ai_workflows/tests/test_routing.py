@@ -111,3 +111,55 @@ def test_sample_rfp_feasibility_counts(table):
         bool(plan_lane(table, lane(r[0], r[1], 10_000), DEFAULT).candidates) for r in rfp.itertuples(index=False)
     )
     assert reachable == 88  # measured: 88/100 lanes reachable within two legs
+
+
+# --- Leg limit 1..15 ---
+
+
+def test_every_leg_limit_from_1_to_15_routes_quickly(table):
+    import time
+
+    for legs in range(1, 16):
+        t = time.time()
+        plan = plan_lane(table, lane("MEX", "CDG", 11, Service.DANGEROUS_GOODS), RoutingSettings(max_legs=legs))
+        assert plan.feasible and plan.selected.path == "MEX → CDG"  # the direct flight still wins
+        assert all(len(c.legs) <= legs for c in plan.candidates)
+        assert time.time() - t < 2, legs
+    with pytest.raises(ValueError):
+        RoutingSettings(max_legs=16)
+    with pytest.raises(ValueError):
+        RoutingSettings(max_legs=0)
+
+
+def test_a_long_chain_needs_many_legs():
+    chain = [f(a, b, 1) for a, b in zip("ABCDEFGHIJKLMNOP", "BCDEFGHIJKLMNOP", strict=False)]  # A→…→P: 15 legs
+    assert not plan_lane(chain, lane("A", "P", 30), RoutingSettings(max_legs=14)).feasible
+    plan = plan_lane(chain, lane("A", "P", 30), RoutingSettings(max_legs=15))
+    assert plan.feasible and len(plan.selected.legs) == 15
+
+
+def test_routes_over_the_day_limit_are_cut_but_the_fastest_is_kept_for_the_reason():
+    flights = [f("A", "B", 5), f("B", "C", 5), f("A", "C", 20), f("A", "D", 1), f("D", "C", 30)]
+    plan = plan_lane(flights, lane("A", "C", 8), RoutingSettings(max_legs=15))
+    assert not plan.feasible
+    assert "fastest takes 10 days" in plan.infeasible_reason  # A→B→C, kept although it is over the limit
+    assert plan.nearest_partial and plan.nearest_partial[0].path == "A → B → C"
+    assert "A → D → C" not in [c.path for c in plan.candidates]  # slower and over the limit: not listed
+
+
+def test_too_slow_route_with_every_service_is_shown_as_nearest():
+    flights = [f("A", "C", 3), f("A", "B", 4, Service.DANGEROUS_GOODS), f("B", "C", 4, Service.DANGEROUS_GOODS)]
+    plan = plan_lane(flights, lane("A", "C", 5, Service.DANGEROUS_GOODS), RoutingSettings(max_legs=15))
+    assert not plan.feasible
+    assert "A → B → C" in [c.path for c in plan.candidates]  # meets DG but takes 8 days: still offered
+
+
+def test_candidate_cap_keeps_the_shortest_routes():
+    from ai_workflows.tools.routing.engine import build_graph, enumerate_paths
+
+    # A dense graph: every airport flies to every other one.
+    nodes = "ABCDEFGHIJ"
+    g = build_graph([f(a, b, 1) for a in nodes for b in nodes if a != b])
+    paths = enumerate_paths(g, "A", "J", 15, max_days=100, limit=500)
+    assert len(paths) == 500
+    assert len(paths[0]) == 1 and [len(p) for p in paths] == sorted(len(p) for p in paths)  # fewest legs first

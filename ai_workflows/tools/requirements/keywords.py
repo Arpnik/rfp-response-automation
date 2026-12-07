@@ -20,7 +20,10 @@ PATTERNS: list[tuple[Service, re.Pattern[str]]] = [
     ),
     (Service.DANGEROUS_GOODS, re.compile(r"dangerous[\s-]goods|\bhazmat\b|\bDG\b", re.I)),
     (Service.HIGH_VALUE_SECURITY, re.compile(r"high[\s-]value|secure handling|security", re.I)),
-    (Service.FRAGILE_HANDLING, re.compile(r"fragile", re.I)),
+    (
+        Service.FRAGILE_HANDLING,
+        re.compile(r"fragile|careful(?:ly)?[\s-]handl\w*|handled? with care|handling with care", re.I),
+    ),
     (Service.OVERSIZED_CARGO, re.compile(r"oversized|out[\s-]of[\s-]gauge|outsized", re.I)),
     (
         Service.TEMPERATURE_CONTROLLED_2_8C,
@@ -43,7 +46,17 @@ CUES = re.compile(
     re.I,
 )
 NEGATION = re.compile(r"\b(no|not|without|non|never|don't|do not|isn't|aren't)\b[\w\s-]{0,25}$", re.I)
-HEDGE = re.compile(r"\b(maybe|might|possibly|perhaps|if possible|not sure|unsure|probably|or)\b|\?$", re.I)
+HEDGE = re.compile(
+    r"\b(maybe|might|possibly|perhaps|if possible|where possible|when possible|if feasible|ideally|preferred|"
+    r"preferably|would like|nice to have|not sure|unsure|probably|or)\b|\?$",
+    re.I,
+)
+# Words that point at a service. Left over in a clause after the known phrases are taken out, they mean the
+# clause asks for something the rules did not explain (e.g. "dangerous goods, keep cool").
+SERVICE_CUES = re.compile(
+    r"\b(care|careful|cool|cold|chill|frozen|warm|heat|hazard|valuable|secure|heavy|large|big|temperature|fragile)\w*",
+    re.I,
+)
 
 
 @dataclass
@@ -53,11 +66,13 @@ class KeywordResult:
     evidence: list[dict] = field(default_factory=list)
     unresolved: list[str] = field(default_factory=list)
     reasoning: str = ""
+    # Every service the text names (hedged ones too), so a reviewer starts with all of them ticked.
+    candidates: list[Service] = field(default_factory=list)
 
 
 def _clauses(text: str) -> list[str]:
     text = text.replace("\\n", "\n")
-    parts = re.split(r"[.;!\n]+|,\s*(?=(?:so|and|but|including|please)\b)|\s+[—–]\s+", text)
+    parts = re.split(r"[.;!\n]+|,\s*(?=(?:so|and|but|including|please|with|as well as)\b)|\s+[—–]\s+", text)
     return [p.strip(" ,:") for p in parts if p and p.strip(" ,:")]
 
 
@@ -67,6 +82,7 @@ def apply_keyword_rules(text: str, source_id: str) -> KeywordResult:
             True, [Service.STANDARD_GENERAL_CARGO], [], [], "No requirement text, so standard general cargo applies."
         )
     services: list[Service] = []
+    candidates: list[Service] = []
     evidence: list[dict] = []
     unresolved: list[str] = []
     for clause in _clauses(text):
@@ -79,7 +95,15 @@ def apply_keyword_rules(text: str, source_id: str) -> KeywordResult:
                     unresolved.append(clause)  # "no dangerous goods" etc.: let the LLM read it
                     continue
                 hits.append((service, m))
+        for service, _m in hits:
+            if service not in candidates:
+                candidates.append(service)
         if hits:
+            leftover = clause
+            for _s, m in hits:
+                leftover = leftover.replace(m.group(0), " ")
+            if SERVICE_CUES.search(leftover) and not BOILERPLATE.match(clause):
+                unresolved.append(clause)  # names a service and something else the rules can't place
             if HEDGE.search(clause) and not BOILERPLATE.match(clause):
                 unresolved.append(clause)
                 continue
@@ -108,6 +132,9 @@ def apply_keyword_rules(text: str, source_id: str) -> KeywordResult:
             "Keyword rules could not explain: " + " | ".join(unresolved)
             if unresolved
             else "No known requirement phrase found.",
+            candidates,
         )
     names = ", ".join(s.value for s in services)
-    return KeywordResult(True, services, evidence, [], f"Keyword rules matched every request in the note: {names}.")
+    return KeywordResult(
+        True, services, evidence, [], f"Keyword rules matched every request in the note: {names}.", candidates
+    )

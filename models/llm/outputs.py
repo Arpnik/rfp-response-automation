@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from models.domain.enums import Service, ShipperIntent
 from models.llm.base import LlmDecision
@@ -31,7 +31,13 @@ class EmailTriage(LlmDecision):
 class RequirementExtraction(LlmDecision):
     lane_reference: str = Field(description="The lane reference given in the input, copied exactly.")
     required_services: list[Service] = Field(
-        description="Services the shipper requires on this lane, from the fixed list only."
+        description="Every service the shipper clearly requires on this lane, from the fixed list only. A lane often "
+        "needs several (e.g. DANGEROUS_GOODS and OVERSIZED_CARGO): list each once. Empty if none is clearly required."
+    )
+    possible_services: list[Service] = Field(
+        default_factory=list,
+        description="Services a hedged or ambiguous phrase might mean (e.g. 'cool if possible' -> "
+        "TEMPERATURE_CONTROLLED_2_8C). Not in required_services; a person decides. Empty if nothing is unclear.",
     )
     notes: str | None = Field(
         description="Free-text conditions that the services list does not capture (scope such as 'on every leg' "
@@ -41,6 +47,16 @@ class RequirementExtraction(LlmDecision):
         default_factory=list,
         description="Exact phrases whose meaning for services is unclear. Empty if everything is clear.",
     )
+
+    @field_validator("required_services", "possible_services")
+    @classmethod
+    def _unique(cls, v: list[Service]) -> list[Service]:
+        return list(dict.fromkeys(v))
+
+    @model_validator(mode="after")
+    def _not_both(self) -> "RequirementExtraction":
+        self.possible_services = [s for s in self.possible_services if s not in self.required_services]
+        return self
 
 
 class RequirementExtractionBatch(BaseModel):

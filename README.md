@@ -25,6 +25,7 @@ Full design: [Design.md](Design.md) (v0.8; section 20 lists changes made while b
 - [9. Tests, linting, and CI](#9-tests-linting-and-ci)
 - [10. Switching email provider](#10-switching-email-provider)
 - [11. Troubleshooting](#11-troubleshooting)
+- [Auto mode](#auto-mode)
 - [Assumptions](#assumptions)
 - [Future scope](#future-scope)
 - [License](#license)
@@ -177,11 +178,11 @@ Each lane has an origin, a destination, a maximum transit time, and a free-text 
 
 Code: `ai_workflows/tools/routing/engine.py` (`route_lane`), called per lane from `ai_workflows/nodes/plan_routes.py`.
 
-**Settings → Routing:** **max legs** (default 2, range 1–4) and **route priority** (*fewest legs, then shortest time* or *shortest time, then fewest legs*).
+**Settings → Routing:** **max legs** (default 2, set with − / + from 1 to 15) and **route priority** (*fewest legs, then shortest time* or *shortest time, then fewest legs*).
 
 For each lane:
 
-1. **Find paths** (`enumerate_paths`): every path from origin to destination with no repeated airport and at most *max legs* flights.
+1. **Find paths** (`enumerate_paths`): every path from origin to destination with no repeated airport and at most *max legs* flights. The number of paths grows about 3.5× per extra leg, so a path is dropped once it exceeds the lane's maximum days. Paths are found shortest first (1 leg, then 2, …), up to 500 per lane. Routes made only of flights offering every requested service are searched first, and the fastest route (and the fastest with every service) is always kept. So the cap never hides the best route, and an infeasible lane still shows its nearest misses. Any limit from 1 to 15 routes a lane in about 0.01 s on the mock table.
 2. **Check each path** (`evaluate_path`).
    - **Time:** legs' transit days are summed and compared with the lane's maximum.
    - **Services:** a service is met only if **every leg** offers it, so "including connecting flights" is always enforced.
@@ -497,6 +498,39 @@ To support a domain permanently, add it to `PRESETS` and `DOMAINS` in `config.py
 
 </details>
 
+## Auto mode
+
+Turn it on with the **Auto mode** switch on **Settings**. It is off by default. Auto mode lets the agent skip **three** human reviews, and only when there is no doubt. Everything else works the same with it on or off.
+
+**What auto mode skips (only when its condition holds)**
+
+| Step | Skipped when | Otherwise |
+|---|---|---|
+| **Lanes read from text** (an RFP with no table) | Claude could read the lanes, its confidence is at least the threshold (0.85), and every lane is complete and valid | A person checks the lanes in the editable table |
+| **Lane services** (ambiguous wording, or Claude and the keyword rules disagree) | Claude's confidence is at least 0.85. Every service found is used: Claude's required and possible services, plus any the keyword rules found | **Requirement confirmation**, with all of them pre-ticked |
+| **Route plan (Checkpoint 1)** | Every lane has a route that meets all its services and its maximum transit time | Checkpoint 1 waits for approval |
+
+Each skipped review is logged in **Agent orchestration** (e.g. an *auto_approve* step, or a lane marked *llm_auto*), with the reason it would have needed a person.
+
+**Always automatic, with or without auto mode**
+- Reading the inbox and labelling each email, when confident.
+- Mapping known columns and validating rows.
+- Reading each lane's services, when Claude and the keyword rules agree with confidence.
+- Finding and ranking routes.
+- Sending the pricing request once the route plan is approved.
+- Reading pricing replies, including tables in attached files and prices in letters.
+- Drafting the quote and checking it against the stored lane facts.
+- Reading the shipper's reply.
+- Saving the accepted proposal.
+
+**Always a person, even in auto mode**
+- A new or unknown sender.
+- An email the agent couldn't label confidently.
+- A column mapping it isn't sure of.
+- Lanes with no feasible route (decline, or pick a partial route).
+- Missing or unclear prices, and pricing follow-ups.
+- Every email to the shipper: quote (Checkpoint 2), clarification, answer, and kickoff invite.
+
 ## Assumptions
 
 1. **One currency and unit.** Prices are per metric ton, in USD unless stated. A price must be a number above 0. Per-kg, ranges, conditional, or missing prices are marked *unclear* and never converted or guessed.
@@ -508,6 +542,7 @@ To support a domain permanently, add it to `PRESETS` and `DOMAINS` in `config.py
    - a new sender;
    - lanes with no feasible route (decline, or pick a partial route);
    - the route plan (Checkpoint 1), unless auto mode is on and every lane routed cleanly;
+   - unclear lane services, unless auto mode is on and Claude is confident; then every required and possible service is used;
    - missing or unclear prices.
 
    A quote whose text doesn't match the stored lane facts gets a warning, but can still be approved.

@@ -12,6 +12,7 @@ from models.config.user_settings import (
     DEFAULT_MAX_LEGS,
     DEFAULT_ROUTE_PRIORITY,
     MAX_LEGS_KEY,
+    MAX_LEGS_LIMIT,
     ROUTE_PRIORITY_KEY,
     RoutingSettings,
 )
@@ -85,7 +86,8 @@ def routing_settings(s: Session) -> RoutingSettings:
     a = get_setting(s, AUTO_APPROVE_ROUTE_PLAN_KEY)
     return RoutingSettings(
         priority=RoutePriority(p.value) if p else DEFAULT_ROUTE_PRIORITY,
-        max_legs=int(m.value) if m else DEFAULT_MAX_LEGS,
+        # Clamped, so a value saved under an older limit can't break routing.
+        max_legs=min(max(int(m.value), 1), MAX_LEGS_LIMIT) if m else DEFAULT_MAX_LEGS,
         auto_approve_route_plan=a is not None and a.value == "true",
     )
 

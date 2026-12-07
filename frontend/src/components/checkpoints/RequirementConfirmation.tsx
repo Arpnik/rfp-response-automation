@@ -9,6 +9,8 @@ interface LaneItem {
   lane_ref: string;
   text: string;
   proposed_services: string[];
+  /** Who suggested each pre-ticked service: "Claude" and/or "keyword rules". */
+  sources?: Record<string, string[]>;
   notes: string | null;
   problems: string[];
 }
@@ -46,6 +48,11 @@ export function RequirementConfirmation({ cp }: CheckpointProps) {
             {l.text}
           </blockquote>
           {l.notes && <p className="mb-2 text-xs text-slate-500">Notes: {l.notes}</p>}
+          {l.proposed_services.length > 1 && (
+            <p className="mb-1 text-xs text-slate-500">
+              Every service Claude or the keyword rules found is ticked. Untick any that don't apply.
+            </p>
+          )}
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {SERVICES.map((s) => (
               <label key={s} className="flex items-center gap-1.5">
@@ -55,6 +62,9 @@ export function RequirementConfirmation({ cp }: CheckpointProps) {
                   onChange={() => toggle(l.lane_id, s)}
                 />
                 {serviceLabel(s)}
+                {l.sources?.[s] && (
+                  <span className="text-[10px] text-slate-400">({l.sources[s].join(' + ')})</span>
+                )}
               </label>
             ))}
           </div>

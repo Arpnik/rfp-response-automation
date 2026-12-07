@@ -43,6 +43,9 @@ export function ShipperReview({ cp }: CheckpointProps) {
     },
   });
   const active = shippers.data?.items.filter((s) => s.status === 'active') ?? [];
+  // A shipper picked in the dropdown means "link to it"; none picked means "create a new shipper".
+  const linked = active.find((s) => String(s.id) === linkTo);
+  const approveAction = linked ? 'link' : 'approve';
   return (
     <div className="space-y-3 text-sm">
       <p>
@@ -78,10 +81,20 @@ export function ShipperReview({ cp }: CheckpointProps) {
       </p>
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Contact name">
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
+          <input
+            className={`${inputCls} disabled:bg-slate-100 disabled:text-slate-400`}
+            value={name}
+            disabled={!!linked}
+            onChange={(e) => setName(e.target.value)}
+          />
         </Field>
         <Field label="Company">
-          <input className={inputCls} value={company} onChange={(e) => setCompany(e.target.value)} />
+          <input
+            className={`${inputCls} disabled:bg-slate-100 disabled:text-slate-400`}
+            value={company}
+            disabled={!!linked}
+            onChange={(e) => setCompany(e.target.value)}
+          />
         </Field>
         <Field label="…or link to existing shipper">
           <Combobox
@@ -99,17 +112,10 @@ export function ShipperReview({ cp }: CheckpointProps) {
       <Actions error={m.error}>
         <Button
           variant="primary"
-          busy={m.isPending && m.variables === 'approve'}
-          onClick={() => m.mutate('approve')}
+          busy={m.isPending && m.variables === approveAction}
+          onClick={() => m.mutate(approveAction)}
         >
-          Approve as new shipper
-        </Button>
-        <Button
-          disabled={!linkTo}
-          busy={m.isPending && m.variables === 'link'}
-          onClick={() => m.mutate('link')}
-        >
-          Link to selected shipper
+          {linked ? `Approve and link to ${linked.name}` : 'Approve as new shipper'}
         </Button>
         <ConfirmButton busy={m.isPending && m.variables === 'block'} onConfirm={() => m.mutate('block')}>
           Block sender

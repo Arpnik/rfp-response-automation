@@ -266,3 +266,11 @@ def test_an_import_with_nothing_to_map_can_be_rejected(client):
     assert job.status == "needs_mapping_review" and job.headers == []
     r = client.post(f"/imports/{job.id}/mapping/decision", json={"reviewer": "alex", "mapping": None, "reject": True})
     assert r.status_code == 200 and r.json()["status"] == "rejected"
+
+
+def test_max_legs_accepts_1_to_15_only(client):
+    body = {"priority": "fewest_legs_then_transit", "changed_by": "alex"}
+    for n in (1, 15):
+        assert client.put("/settings/route-priority", json={**body, "max_legs": n}).json()["max_legs"] == n
+    for n in (0, 16):
+        assert client.put("/settings/route-priority", json={**body, "max_legs": n}).status_code == 422
