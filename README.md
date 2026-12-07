@@ -4,12 +4,13 @@
 
 AirQuote (repo `rfp-response-automation`) helps an air-freight RFP Response Team turn a shipper's Request for Proposal into a routed, priced quote. AI agents do the work, people approve the key decisions, and the UI shows every agent step live.
 
-Full design: [Design.md](Design.md) (v0.8; section 20 lists changes made while building).
+Full design: [Design.md](Design.md) (v0.10; section 19 lists every assumption, section 20 the changes made while building).
 
 **License:** PolyForm Noncommercial 1.0.0. No commercial use; for a commercial license, contact the owner, arpniksingh. See [LICENSE.md](LICENSE.md).
 
 ## Contents
 
+- [Brief coverage](#brief-coverage)
 - [Quick start](#quick-start)
 - [Architecture](#architecture)
 - [Repository structure](#repository-structure)
@@ -30,12 +31,31 @@ Full design: [Design.md](Design.md) (v0.8; section 20 lists changes made while b
 - [Future scope](#future-scope)
 - [License](#license)
 
+## Brief coverage
+
+Where each part of the challenge brief is handled.
+
+| Brief asks for | Where it's met |
+|---|---|
+| Read RFPs: a lane table (origin, destination, tons, max days) plus the shipper's free-text email | Emailed or uploaded as CSV, Excel, `.txt`, `.docx` or `.pdf`; columns mapped by rules, then Claude (`tools/imports/`). Per-lane services read by Claude with a keyword cross-check (`nodes/parse_requirements.py`) |
+| Use the client's transit table; no direct flight on every lane | Uploaded on **Imports**; multi-leg routes found by a deterministic search (`tools/routing/engine.py`, [How route planning works](#how-route-planning-works)) |
+| Route per lane (sequence of airports) | `plan_routes` picks one route per lane; a person approves at **Checkpoint 1** |
+| Which special requirements can and can't be met | Every route records services met and unmet, leg by leg; the quote states both |
+| Ask the pricing team by email; they reply in free text | One request per RFP (`send_pricing_requests`); replies read as a table or by Claude (`parse_pricing_replies`); follow-ups for missing lanes |
+| Mock the pricing team's replies | Simulator (`scripts/simulator/`, `pricing/` scenarios) and the **Simulate pricing reply** button |
+| Quote email per lane: route, services met / not met, price per ton | `draft_quote` (Claude), checked against stored lane facts, approved at **Checkpoint 2**, then sent |
+| Send to the customer; on acceptance, set up a kickoff and log the proposal in SQL | Shipper reply classified (`classify_shipper_reply`); proposal, lanes and kickoff saved to Postgres in one transaction (`kickoff_and_persist`); `.ics` invite sent after approval |
+| Make human intervention clear | Every human review (new sender, column mapping, requirements, infeasible lanes, both checkpoints, prices, emails to the shipper, kickoff) is an amber **Needs you** card with its own form; counts in the nav and status bar ([Auto mode](#auto-mode) lists what is always a person) |
+| Agent orchestration panel | Docked on every page and a full page: every agent step with its source, reasoning, evidence and confidence, live over WebSocket (`components/OrchestrationPanel.tsx`) |
+| Document assumptions | [Assumptions](#assumptions) below; full list in [Design.md §19](Design.md#19-assumptions-and-open-questions) |
+| Run instructions, no secrets in the repo | [Quick start](#quick-start) and sections 1–7; `.env` is gitignored, `.env.example` has empty keys |
+
 ## Quick start
 
 With [Docker Desktop](https://www.docker.com/products/docker-desktop/) installed:
 
 ```bash
-git clone <this repo> rfp-response-automation && cd rfp-response-automation
+git clone https://github.com/Arpnik/rfp-response-automation.git && cd rfp-response-automation
 cp .env.example .env          # fill in the required keys (section 3)
 docker compose up --build     # database, backend on :8000, UI on :5173
 ```
@@ -151,7 +171,9 @@ Flights and lanes are both reduced to this list, so matching is an exact compari
 
 Code: `ai_workflows/tools/imports/`, `ai_workflows/tools/routing/transit.py`.
 
-1. **Upload** a table on **Imports** as *Transit table*: CSV, Excel, a delimited `.txt`, or a table inside a Word (`.docx`) or PDF file (read with `pdfplumber`, no AI). For a workbook or a document with several tables, pick one. The same reader handles emailed RFP and pricing-reply attachments. An RFP with **no table** (a letter, an email body) is read by Claude: you confirm the lanes next to the text (skipped in auto mode when Claude is confident and every lane is complete), and if Claude can't read it, it says why and you enter the lanes. A pricing reply Claude can't read goes to **Pricing review** with the reason.
+1. **Upload** a table on **Imports** as *Transit table*: CSV, Excel, a delimited `.txt`, or a table inside a `.docx` or PDF (read with `pdfplumber`, no AI). If a file has several sheets or tables, pick one. Emailed RFP and pricing attachments use the same reader.
+   - An RFP with **no table** (a letter, an email body) is read by Claude, and you confirm the lanes next to the text (skipped in auto mode when Claude is confident). If Claude can't read it, it says why and you enter the lanes.
+   - A pricing reply Claude can't read goes to **Pricing review** with the reason.
 2. **Map columns** (origin, destination, transit days, services).
    - **Rules first** (`mapping.py`): headers are normalised and compared with known names.
    - **LLM for the rest** (`service.py`, `map_sheet`): unmatched headers go to Claude in one call, with up to five sample values each. Claude returns a field (or none), a confidence, and a reason.
@@ -182,7 +204,13 @@ Code: `ai_workflows/tools/routing/engine.py` (`route_lane`), called per lane fro
 
 For each lane:
 
-1. **Find paths** (`enumerate_paths`): every path from origin to destination with no repeated airport and at most *max legs* flights. The number of paths grows about 3.5× per extra leg, so a path is dropped once it can no longer arrive within the leg or day limit. The fewest legs and days still needed from each airport are worked out backwards from the destination first. Paths are found shortest first (1 leg, then 2, …), up to 500 per lane. Routes made only of flights offering every requested service are searched first, and the fastest route (and the fastest with every service) is always kept. So the cap never hides the best route, and an infeasible lane still shows its nearest misses. A hard limit of 200,000 search steps per lane stops any lane stalling planning. On the mock table, routing all 1,900 test lanes (every airport pair × 5 day/service mixes) takes under 8 s at any limit from 1 to 15 (about 4 ms a lane), and the chosen route matched a brute-force search in all 18,240 checks.
+1. **Find paths** (`enumerate_paths`) with an **iterative-deepening depth-first search** over the transit graph (airport → flights leaving it). It lists every path from origin to destination with no repeated airport and at most *max legs* flights.
+   1. **Distances to the destination first** (`_distances_to`). Walking the flights backwards from the destination, a breadth-first search gives the fewest legs still needed from each airport, and Dijkstra gives the fewest days. An airport that can't reach the destination is never entered.
+   2. **One DFS per leg count.** For `k` = the fewest legs possible up to *max legs*, a DFS (`walk`) starts at the origin and keeps only paths of exactly `k` legs: take a flight, move to its airport, go deeper; at a dead end, step back and try the next flight. So all 1-leg routes are found, then all 2-leg routes, and so on: the order of a breadth-first search, with the memory of a DFS (only the current path is held).
+   3. **Pruning at every step.** A flight is skipped if its airport is already on the path, if *legs used + fewest legs still needed > k*, or if *days used + fewest days still needed > the lane's maximum*. A path that can't finish in time is cut as early as possible, because the number of paths grows about 3.5× per extra leg.
+   4. **Caps.** At most 500 paths and 200,000 search steps per lane, so no lane can stall planning. Short paths come first, so a cap drops only the longest ones.
+   5. **Nothing good is lost to the cap.** If the lane needs special services, the search runs first over only the flights offering all of them, then over all flights (near misses). The fastest route, and the fastest with every service, are always added (`fastest_path`).
+   - **Measured:** on the mock table, 1,900 test lanes route in under 8 s at any limit from 1 to 15, and the chosen route matched a brute-force search in all 18,240 checks.
 2. **Check each path** (`evaluate_path`).
    - **Time:** legs' transit days are summed and compared with the lane's maximum.
    - **Services:** a service is met only if **every leg** offers it, so "including connecting flights" is always enforced.
@@ -225,7 +253,7 @@ You also need two mailboxes (section 4) and an Anthropic API key (section 5). La
 ## 2. Install
 
 ```bash
-git clone <this repo> rfp-response-automation
+git clone https://github.com/Arpnik/rfp-response-automation.git
 cd rfp-response-automation
 uv sync                                   # Python 3.12, workspace packages, dev tools
 (cd frontend && nvm use 22 && npm ci)     # frontend packages
@@ -533,8 +561,10 @@ Each skipped review is logged in **Agent orchestration** (e.g. an *auto_approve*
 
 ## Assumptions
 
-1. **One currency and unit.** Prices are per metric ton, in USD unless stated. A price must be a number above 0. Per-kg, ranges, conditional, or missing prices are marked *unclear* and never converted or guessed.
-2. **Flights are routes, not schedules.** A route's transit time is the sum of its legs' transit days, with no waiting time for connections, dates, or capacity limits. Routes never revisit an airport, and have at most **2 legs** by default (changeable in Settings).
+The full list, with what is still open to confirm with the client, is in [Design.md §19](Design.md#19-assumptions-and-open-questions).
+
+1. **One currency and unit.** Prices are per metric ton, in USD unless stated. A price must be a number above 0. Per-kg, ranges, conditional, or missing prices are marked *unclear* and never converted or guessed. A lane's total is price per ton × tons.
+2. **Flights are routes, not schedules.** A route's transit time is the sum of its legs' transit days, with no waiting time for connections, dates, or capacity limits. Routes never revisit an airport, and have at most **2 legs** by default (1 to 15 in Settings).
 3. **Route choice is fixed rules, not AI.** A lane is routable only if the total time is within its maximum **and every requested service is offered on every leg**. Among those routes the app picks the **fewest legs, then the shortest time** (the other order can be set in Settings). *Lowest cost* is off because no cost data exists. When several transit tables cover the same airport pair, the newest upload wins.
 4. **Six fixed services.** Requirements and flight services both map to the 6 services in `models/domain/enums.py`. *Standard general cargo* is assumed on every flight, so it never blocks a route. Wording that doesn't map clearly (e.g. "keep cool if possible") is never guessed: a person confirms it.
 5. **The AI reads text; it never decides alone when unsure.** Claude is used only for reading: email triage, column names it can't match, requirements, lanes from text with no table, price replies, shipper replies, and drafting emails. Any result below the **0.85 confidence** threshold, or one Claude flags as ambiguous or can't parse, goes to a person.
@@ -549,7 +579,13 @@ Each skipped review is logged in **Agent orchestration** (e.g. an *auto_approve*
 7. **References tie emails together.** Each RFP, lane, and proposal gets a code (`RFP-XXXX`, `RFP-XXXX-L01`, `PRP-XXXX`). Replies are matched by these codes, or by airports when a pricing reply has none. A shipper's decision is only trusted from that RFP's sender, and prices only from the single `PRICING_EMAIL` address. Anything else goes to Inbox review.
 8. **Pricing replies can be partial or repeated.** For each lane, the latest price wins. Lanes still missing get up to **2 follow-ups**, then a person enters the price or declines the lane. The pricing team's replies are mocked: the simulator, the *Simulate pricing reply* button, or `send.py`.
 9. **The quote covers every requested lane.** Lanes that can't be served appear as *declined*, with their reason, and only quoted lanes are counted as accepted. A shipper's acceptance covers the whole proposal; a conditional or unclear reply gets a clarification email instead of a guess.
-10. **Kickoff and storage.** On acceptance the proposal, lanes, and kickoff are saved to Postgres in one transaction. The kickoff is the time the shipper proposed, or by default **2 days after acceptance at 10:00 UTC**. It is sent as an `.ics` invite after a person approves it.
+10. **Kickoff and storage.** On acceptance the proposal, lanes, and kickoff are saved to Postgres in one transaction. The kickoff is the time the shipper proposed, or by default **2 days after acceptance at 10:00 UTC**. "Setting up" the meeting means emailing an `.ics` invite after a person approves it; no calendar account is booked.
+11. **Input formats.** An RFP is a table (CSV, Excel, or a table in `.txt`, `.docx` or PDF) with the shipper's request as free text: a requirements column, the email body, or an attached `.txt`/`.docx`/`.pdf`. Column names may differ; they are mapped, and a person confirms when unsure.
+12. **One row, one lane.** Each RFP row is its own lane, even if two rows share an origin and destination.
+13. **Airport codes are not looked up.** A code only has to be 3 letters. A code that isn't in any transit table (a typo, or an airport the client doesn't serve) gives "no route", and the lane goes to a person.
+14. **The transit table is the only flight data.** It is uploaded in the UI (nothing is seeded); several uploads add up, and the newest wins for the same airport pair. An RFP waits until one is loaded.
+15. **One team, no login.** One RFP Response Team uses the app. Reviewers type their name, which is recorded with each decision.
+16. **Real mailboxes, simulated parties.** The app sends and reads real email (Yahoo by default). The pricing team, shippers and other senders are played by the simulator; you can also act as a shipper from your own mailbox.
 
 ## Future scope
 
@@ -558,7 +594,9 @@ Each skipped review is logged in **Agent orchestration** (e.g. an *auto_approve*
 3. **Microsoft 365 / Outlook support:** OAuth sign-in for providers that don't allow app passwords.
 4. **Database migrations** (Alembic), so upgrades keep data instead of needing `reset-db`.
 5. **User accounts and roles:** real sign-in, with approvals limited by role instead of a chosen reviewer name.
-6. **Price Team** trusted list of emails for users in price team (currently, it is just one)
+6. **Several pricing-team addresses:** a trusted list instead of the single `PRICING_EMAIL`.
+7. **Airport code lookup:** check codes against an IATA list and suggest fixes for typos (e.g. `JKF` → `JFK`).
+8. **Several backend processes:** a reload signal so each process's in-memory transit graph picks up new uploads.
 
 ## License
 
