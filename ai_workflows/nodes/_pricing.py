@@ -161,6 +161,35 @@ def pricing_status(s: Session, rfp_id: int) -> tuple[list[Lane], list[Lane], lis
     return priced, missing, unclear
 
 
+def pricing_lane_table(s: Session, rfp_id: int) -> list[dict]:
+    """Every lane sent to the pricing team, as the LLM sees it when it reads a reply: the same facts as the
+    request's table, plus whether the lane already has a price (a reply may revise it)."""
+    priced, missing, unclear = pricing_status(s, rfp_id)
+    state = {ln.id: "priced" for ln in priced} | {ln.id: "missing" for ln in missing}
+    state |= {ln.id: "unclear" for ln in unclear}
+    lanes = priceable_lanes(s, rfp_id)
+    out = []
+    for ln, row in zip(lanes, lane_rows(s, lanes), strict=True):
+        p = current_price(s, ln.id) if state[ln.id] == "priced" else None
+        out.append(
+            {
+                "lane_reference": ln.lane_ref,
+                "origin": ln.origin,
+                "destination": ln.destination,
+                "route": route_text(row["route"]),
+                "tons": ln.tons,
+                "services_required": [service_label(x) for x in ln.parsed_requirements],
+                "services_not_available": [service_label(x) for x in row["services_unmet"].split("; ") if x],
+                "total_transit_days": row["total_transit_days"],
+                "max_transit_days": ln.max_transit_days,
+                "price_status": state[ln.id],
+                "current_price_per_ton": p.price_per_ton if p else None,
+                "currency": p.currency if p else None,
+            }
+        )
+    return out
+
+
 # ---------- mock pricing team (dev / demo) ----------
 
 

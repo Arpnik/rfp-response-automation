@@ -1,4 +1,8 @@
-"""pricing_review: a human enters or confirms prices for missing or unclear lanes, or declines them."""
+"""pricing_review: a human enters or confirms prices for missing or unclear lanes, or declines them.
+
+The reviewer may resolve only some lanes. Lanes left empty keep their state (missing or unclear) and the
+workflow goes back to waiting for the pricing team; the reviewer can come back with "Enter prices myself".
+"""
 
 from ai_workflows.nodes._common import resuming, wait_for_human
 from ai_workflows.nodes._pricing import pricing_status
@@ -70,4 +74,17 @@ def pricing_review(state: RfpWorkflowState) -> dict:
         or f"{reviewer} set {len(prices)} price(s) and declined {len(declined)} lane(s).",
         output={"prices": prices, "declined": declined},
     )
-    return {}
+    with session_scope() as s:
+        _, missing, unclear = pricing_status(s, state.rfp_id)
+    if missing or unclear:  # partial save: wait for the rest instead of reopening this review at once
+        record_step(
+            "pricing_review",
+            "wait_for_rest",
+            source_ref=f"rfp:{state.rfp_ref}#pricing",
+            thread_ref=state.rfp_ref,
+            reasoning=f"{len(missing)} missing and {len(unclear)} unclear lane(s) left open; waiting for the "
+            "pricing team. A reviewer can enter them later.",
+            output={"missing": [ln.lane_ref for ln in missing], "unclear": [ln.lane_ref for ln in unclear]},
+        )
+        return {"branch": "wait"}
+    return {"branch": "check"}

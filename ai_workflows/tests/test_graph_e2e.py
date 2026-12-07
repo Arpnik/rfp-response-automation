@@ -771,3 +771,100 @@ def test_auto_mode_takes_required_and_possible_services_when_confident(world):
     cp = pending(engine, rfp.id, "requirement_confirmation")
     assert cp is not None
     assert set(cp.payload["lanes"][0]["proposed_services"]) == {"FRAGILE_HANDLING", "TEMPERATURE_CONTROLLED_2_8C"}
+
+
+def test_pricing_reply_prompt_has_the_full_lane_table_and_is_traced(world, monkeypatch):
+    """Claude reads a pricing reply with the complete lane table (route, tons, services, days, price state)
+    and the whole reply; the exact prompt is what goes to the trace (Langfuse, or the local trace log)."""
+    import json
+
+    from ai_workflows.llm import client as llm_client
+
+    runner, _sender, engine = world
+    fake = FakeLLM(smart_responder)
+    set_llm_factory(lambda: fake)
+    traced = []
+    monkeypatch.setattr(llm_client, "emit_generation", lambda name, **kw: traced.append((name, kw)))
+
+    att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(1, 3)))  # MEX→CDG, DFW→MEX: both feasible
+    process_inbound(inbound(SHIPPER, "Request for quote", "Please see attached lanes.", "<rfp9@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(runner, pending(engine, rfp.id, "shipper_review").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a")
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    with Session(engine) as s:
+        lanes = sorted(s.exec(select(Lane).where(Lane.rfp_id == rfp.id)).all(), key=lambda ln: ln.seq)
+
+    body = f"{lanes[0].lane_ref}: 2,800 USD per ton (DG included)"
+    process_inbound(inbound(PRICING, f"Re: [{rfp.rfp_ref}] Pricing request", body, "<p9@pricing>"), runner)
+
+    call = next(c for c in fake.calls if "extract prices from a reply" in c["system"])
+    user = call["user"]
+    table = json.loads(user[user.index("[") : user.index("]\n\nReply from the pricing team") + 1])
+    assert [r["lane_reference"] for r in table] == [ln.lane_ref for ln in lanes]
+    first = table[0]
+    assert (first["origin"], first["destination"]) == ("MEX", "CDG") and first["route"].startswith("MEX")
+    assert first["tons"] == lanes[0].tons and first["max_transit_days"] == lanes[0].max_transit_days
+    assert first["services_required"] == ["Dangerous goods"] and first["price_status"] == "missing"
+    assert body in user and "Message-ID: <p9@pricing>" in user
+
+    _name, kw = next(t for t in traced if t[0] == "parse_pricing_replies.llm_extract")
+    assert kw["input"] == {"system": call["system"], "user": user}
+    assert kw["metadata"]["prompt_version"] == "pricing_reply@v4"
+    assert kw["output"]["lanes"][0]["lane_reference"] == lanes[0].lane_ref
+
+
+def test_pricing_review_can_save_some_lanes_and_wait_for_the_rest(world):
+    """A reviewer fixes the unclear lane only: the missing lane stays open and the RFP waits for pricing again."""
+    runner, _sender, engine = world
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name="Acme", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    csv = (
+        b"origin,destination,tons,max_transit_days,requirements\n"
+        b"MEX,CDG,12.3,11,none\nDFW,MEX,36.2,17,none\nATL,MEX,5,9,none\n"
+    )
+    process_inbound(
+        inbound(SHIPPER, "RFP", "Lanes attached.", "<s1@acme>", [AttachmentData(file_name="l.csv", content=csv)]),
+        runner,
+    )
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    ref = rfp.rfp_ref
+    process_inbound(
+        inbound(PRICING, f"Re: [{ref}] Pricing", f"{ref}-L01: 2100 USD per ton\n{ref}-L02: 1.9 USD per kg", "<q1@x>"),
+        runner,
+    )
+    cp = pending(engine, rfp.id, "pricing_review")
+    assert cp is not None
+    states = {ln["lane_ref"]: ln["state"] for ln in cp.payload["lanes"]}
+    assert states == {f"{ref}-L02": "unclear", f"{ref}-L03": "missing"}
+    l02 = next(ln["lane_id"] for ln in cp.payload["lanes"] if ln["lane_ref"] == f"{ref}-L02")
+
+    # Only L02 is fixed; L03 is left empty.
+    decide(
+        runner,
+        cp.id,
+        CheckpointStatus.EDITED,
+        {"prices": {str(l02): {"price_per_ton": 1900, "currency": "USD"}}, "decline": []},
+        "a",
+    )
+    assert pending(engine, rfp.id, "pricing_review") is None  # not reopened for the lane left open
+    with Session(engine) as s:
+        assert s.get(Rfp, rfp.id).status == RfpStatus.AWAITING_PRICING
+        lanes = {ln.seq: ln for ln in s.exec(select(Lane)).all()}
+        assert lanes[2].status == LaneStatus.PRICED and lanes[3].status != LaneStatus.PRICED
+
+    # The pricing team prices the last lane later: the quote is drafted.
+    process_inbound(inbound(PRICING, f"Re: [{ref}] Pricing", f"{ref}-L03: 2300 USD per ton", "<q2@x>"), runner)
+    assert pending(engine, rfp.id, "quote_approval") is not None

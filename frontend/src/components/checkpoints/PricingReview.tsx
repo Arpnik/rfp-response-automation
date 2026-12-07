@@ -27,12 +27,30 @@ export function PricingReview({ cp }: CheckpointProps) {
     lanes.map((l) => [l.lane_id, decline.includes(l.lane_id) ? null : priceError(prices[l.lane_id])]),
   );
   const invalid = lanes.filter((l) => errors[l.lane_id]);
-  const unresolved = lanes.filter((l) => !decline.includes(l.lane_id) && !(Number(prices[l.lane_id]) > 0));
+  const resolved = lanes.filter((l) => decline.includes(l.lane_id) || Number(prices[l.lane_id]) > 0);
+  const open = lanes.length - resolved.length;
+  const save = (keepWaiting: boolean) =>
+    decide.mutate({
+      status: 'edited',
+      decision: {
+        prices: keepWaiting
+          ? {}
+          : Object.fromEntries(
+              Object.entries(prices)
+                .filter(([id, v]) => Number(v) > 0 && !decline.includes(Number(id)))
+                .map(([id, v]) => [id, { price_per_ton: Number(v), currency: currency[id] || 'USD' }]),
+            ),
+        decline: keepWaiting ? [] : decline,
+      },
+      notes,
+    });
   return (
     <div className="space-y-3 text-sm">
       <p>
-        These lanes have no usable price after {String(cp.payload.followups_sent ?? 0)} follow-up(s). Enter a
-        price per ton from the pricing team, or decline the lane.
+        These lanes have a missing or unclear price ({String(cp.payload.followups_sent ?? 0)} follow-up(s)
+        sent). Enter a price per ton, or decline the lane. You don't have to do them all: lanes you leave
+        empty stay open and the RFP goes back to waiting for the pricing team. Use <b>Enter prices myself</b>{' '}
+        later to fill them in.
       </p>
       {lanes.map((l) => (
         <div key={l.lane_id} className="rounded-md border border-slate-200 p-3">
@@ -92,32 +110,31 @@ export function PricingReview({ cp }: CheckpointProps) {
         <Button
           variant="primary"
           busy={decide.isPending}
-          disabled={unresolved.length > 0}
-          onClick={() =>
-            decide.mutate({
-              status: 'edited',
-              decision: {
-                prices: Object.fromEntries(
-                  Object.entries(prices)
-                    .filter(([id, v]) => Number(v) > 0 && !decline.includes(Number(id)))
-                    .map(([id, v]) => [id, { price_per_ton: Number(v), currency: currency[id] || 'USD' }]),
-                ),
-                decline,
-              },
-              notes,
-            })
-          }
+          disabled={resolved.length === 0 || invalid.length > 0}
+          onClick={() => save(false)}
         >
-          Save prices and draft the quote
+          {open === 0
+            ? 'Save prices and draft the quote'
+            : `Save ${resolved.length} lane(s), keep waiting for ${open}`}
         </Button>
+        {resolved.length === 0 && (
+          <Button busy={decide.isPending} onClick={() => save(true)}>
+            Keep waiting for the pricing team
+          </Button>
+        )}
         {invalid.length > 0 ? (
           <span className="self-center text-xs font-medium text-red-600">
             Fix the invalid price on {invalid.map((l) => l.lane_ref).join(', ')}: it must be greater than 0.
           </span>
         ) : (
-          unresolved.length > 0 && (
+          open > 0 &&
+          resolved.length > 0 && (
             <span className="self-center text-xs text-slate-500">
-              {unresolved.length} lane(s) still need a price or a decline.
+              {lanes
+                .filter((l) => !resolved.includes(l))
+                .map((l) => l.lane_ref)
+                .join(', ')}{' '}
+              stay open until the pricing team replies or you enter them.
             </span>
           )
         )}

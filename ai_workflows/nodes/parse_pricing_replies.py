@@ -10,11 +10,12 @@ from sqlmodel import select
 
 from ai_workflows.llm.client import structured_call
 from ai_workflows.nodes._common import mark_processed, wait_for_human
-from ai_workflows.nodes._pricing import price_problem, priceable_lanes, pricing_status
+from ai_workflows.nodes._pricing import price_problem, priceable_lanes, pricing_lane_table, pricing_status
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import need, one, pricing_request_for
-from ai_workflows.tools.imports.documents import request_text
+from ai_workflows.tools.imports.documents import MAX_CHARS, request_text
+from ai_workflows.tools.imports.reader import list_sheets, read_sheet
 from ai_workflows.tools.imports.service import create_import, get_job
 from ai_workflows.tools.triage.rules import has_price_table
 from models.db.tables import EmailAttachment, EmailMessage, ImportJob, Lane, PricingResponse
@@ -71,10 +72,7 @@ def parse_pricing_replies(state: RfpWorkflowState) -> dict:
     with session_scope() as s:
         email = one(s, EmailMessage, email_id)
         lanes = {ln.lane_ref.upper(): ln.id for ln in priceable_lanes(s, state.rfp_id)}
-        lane_info = [
-            {"lane_reference": ln.lane_ref, "origin": ln.origin, "destination": ln.destination}
-            for ln in priceable_lanes(s, state.rfp_id)
-        ]
+        lane_table = pricing_lane_table(s, state.rfp_id)  # the complete table, so prices match the right lane
         atts = s.exec(select(EmailAttachment).where(EmailAttachment.email_message_id == email_id)).all()
         sheet = next((a for a in atts if has_price_table(a.file_name, Path(a.stored_path).read_bytes())), None)
         # Prices written in an attached letter (.txt, .docx, .pdf, no table) are read along with the body.
@@ -90,10 +88,12 @@ def parse_pricing_replies(state: RfpWorkflowState) -> dict:
         method = "table"
     if not entries:
         method = "llm"
+        if sheet is not None:  # the spreadsheet gave no prices as a table: Claude reads it as text too
+            body += sheet_text(sheet.file_name, Path(sheet.stored_path).read_bytes())
         res = structured_call(
             "pricing_reply",
             PricingReplyExtraction,
-            {"message_id": message_id, "subject": subject, "body": body, "expected_lanes": lane_info},
+            {"message_id": message_id, "subject": subject, "body": body, "lane_table": lane_table},
             node="parse_pricing_replies",
             action="llm_extract",
             source_ref=f"email:{message_id}",
@@ -164,6 +164,22 @@ def parse_pricing_replies(state: RfpWorkflowState) -> dict:
         output={"applied": applied, "ignored": ignored},
     )
     return {"pending_pricing_email_id": None}
+
+
+def sheet_text(file_name: str, content: bytes) -> str:
+    """A spreadsheet attachment as text for the LLM: each sheet's rows, cells separated by ' | '."""
+    try:
+        parts = []
+        names: list[str | None] = list(list_sheets(content, file_name)) or [None]
+        for name in names:
+            data = read_sheet(content, file_name, name)
+            rows = [data.headers, *data.rows]
+            lines = [" | ".join("" if c is None else str(c) for c in r) for r in rows]
+            parts.append((f"[{name}]\n" if name else "") + "\n".join(lines))
+        text = "\n\n".join(parts)[:MAX_CHARS]
+    except Exception:  # unreadable file: the body is still read
+        return ""
+    return f"\n\n--- Attached file: {file_name} ---\n{text}" if text.strip() else ""
 
 
 def _from_spreadsheet(state: RfpWorkflowState, att: EmailAttachment, email_id: int) -> list[dict]:

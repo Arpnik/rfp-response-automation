@@ -89,7 +89,11 @@ def build_graph() -> StateGraph:
         _branch,
         {"wait": "await_pricing_replies", "pricing_review": "pricing_review", "check": "check_all_lanes_priced"},
     )
-    g.add_edge("pricing_review", "check_all_lanes_priced")
+    g.add_conditional_edges(
+        "pricing_review",
+        _branch,  # a partial save goes back to waiting for the lanes left open
+        {"check": "check_all_lanes_priced", "wait": "await_pricing_replies"},
+    )
     g.add_edge("create_proposal_reference", "draft_quote")
     g.add_edge("draft_quote", "quote_approval")
     g.add_conditional_edges(
