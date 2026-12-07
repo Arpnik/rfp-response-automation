@@ -12,7 +12,9 @@ from ai_workflows.observability.langfuse_client import emit_span, trace_run
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import now, one
-from ai_workflows.tools.imports.service import create_import, store_file
+from ai_workflows.tools.imports.documents import request_text
+from ai_workflows.tools.imports.reader import table_problem
+from ai_workflows.tools.imports.service import create_import, create_text_import, store_file
 from ai_workflows.tools.references.codes import new_rfp_ref
 from ai_workflows.tools.triage.pipeline import TriageOutcome
 from ai_workflows.tools.triage.rules import find_lane_table
@@ -127,6 +129,9 @@ def create_rfp_from_email(email_id: int) -> tuple[str, int]:
         email = to_domain(row, atts)
         rfp_ref = new_rfp_ref(lambda r: s.exec(select(Rfp).where(Rfp.rfp_ref == r)).first() is not None)
     import_job_id = None
+    from_text = False
+    # The body plus any attached written request (.txt, .docx, .pdf): where the special requirements are.
+    text = request_text(email.body_text, [(a.file_name, a.content) for a in email.attachments])
     found = find_lane_table(email.attachments)
     if found:
         file_name, sheet = found
@@ -149,7 +154,7 @@ def create_rfp_from_email(email_id: int) -> tuple[str, int]:
                 )
             ).all():
                 a.import_job_id = job.id
-    elif email.body_text.strip():
+    elif email.body_text.strip() and table_problem(email.body_text.encode(), "email_body.csv") is None:
         # A lane table typed into the email body (comma, tab, semicolon, or pipe separated).
         job = create_import(
             email.body_text.encode(),
@@ -161,13 +166,25 @@ def create_rfp_from_email(email_id: int) -> tuple[str, int]:
             email_message_id=email_id,
         )
         import_job_id = job.id if job.row_count else None
+    else:
+        # No table anywhere: Claude reads the lanes from the text, or says it can't (a person then enters them).
+        job = create_text_import(
+            text.encode(),
+            "email_request.txt",
+            text,
+            ImportSource.EMAIL_ATTACHMENT,
+            source_ref=email.message_id,
+            thread_ref=rfp_ref,
+            email_message_id=email_id,
+        )
+        import_job_id, from_text = job.id, True
     with session_scope() as s:
         rfp = Rfp(
             rfp_ref=rfp_ref,
             sender_address=email.from_address.lower(),
             sender_name=email.from_name,
             subject=email.subject,
-            raw_text=email.body_text,
+            raw_text=text,
             email_message_id=email_id,
             import_job_id=import_job_id,
             status=RfpStatus.RECEIVED,
@@ -188,6 +205,8 @@ def create_rfp_from_email(email_id: int) -> tuple[str, int]:
         + (
             f"; lane table from '{found[0]}'."
             if found
+            else "; no lane table, so Claude reads the lanes from the email text."
+            if from_text
             else "; lanes read from the email body."
             if import_job_id
             else "; no lane table found."

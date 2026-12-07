@@ -23,7 +23,14 @@ interface Fact {
 
 /** CHECKPOINT 2: the quote email goes to the shipper only after this approval (D7). */
 export function QuoteApproval({ cp }: CheckpointProps) {
-  const p = cp.payload as { proposal_ref: string; subject: string; body: string; lanes: Fact[] };
+  const p = cp.payload as {
+    proposal_ref: string;
+    subject: string;
+    body: string;
+    lanes: Fact[];
+    /** Code check of the draft against the stored facts (older checkpoints have none). */
+    fact_problems?: string[];
+  };
   const [subject, setSubject] = useState(p.subject);
   const [body, setBody] = useState(p.body);
   const [prices, setPrices] = useState<Record<string, string>>({});
@@ -46,6 +53,20 @@ export function QuoteApproval({ cp }: CheckpointProps) {
         Proposal <b className="font-mono">{p.proposal_ref}</b>. Check each lane's route, services, and price,
         then the email text. Changing a price redrafts the email so the text matches.
       </p>
+      {p.fact_problems && p.fact_problems.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800"
+        >
+          <b>The draft doesn't match the lane facts below.</b> Fix the text or click Redraft. You can still
+          approve if the wording is intentional.
+          <ul className="mt-1 list-disc pl-5">
+            {p.fact_problems.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="text-slate-500">

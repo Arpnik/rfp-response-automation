@@ -7,8 +7,9 @@ only from the pricing address.
 from ai_workflows.nodes._pricing import priceable_lanes
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
-from ai_workflows.persistence.repo import add_reference
+from ai_workflows.persistence.repo import add_reference, one
 from models.config.settings import get_settings
+from models.db.tables import Rfp
 from models.domain.enums import ReferenceKind
 from models.workflow.state import RfpWorkflowState
 
@@ -22,6 +23,10 @@ def create_lane_references(state: RfpWorkflowState) -> dict:
                 s, ln.lane_ref, ReferenceKind.LANE, rfp_id=state.rfp_id, lane_id=ln.id, expected_sender=pricing
             )
         refs = {str(ln.id): ln.lane_ref for ln in lanes}
+        # The RFP code too, before pricing: a pricing reply that names only the RFP (prices in an attached
+        # sheet, or lanes by airport) is then recognised as coming from the pricing address.
+        rfp = one(s, Rfp, state.rfp_id)
+        add_reference(s, rfp.rfp_ref, ReferenceKind.RFP, rfp_id=rfp.id, expected_sender=rfp.sender_address.lower())
     record_step(
         "create_lane_references",
         "register",

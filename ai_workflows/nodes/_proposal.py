@@ -1,5 +1,7 @@
 """Shared proposal helpers: lane facts for drafting and the shipper's approved address."""
 
+import re
+
 from sqlmodel import Session
 
 from ai_workflows.persistence.repo import approved_address, current_price, lanes_for, selected_route
@@ -88,3 +90,51 @@ def fallback_quote(proposal_ref: str, contact: str | None, facts: list[dict]) ->
         "RFP Response Team",
     ]
     return f"Proposal {proposal_ref} for your air freight request", "\n".join(lines)
+
+
+# Whole-word patterns that show a service is mentioned, whatever the wording ("DG", "hazmat", "cold chain").
+SERVICE_WORDS: dict[str, str] = {
+    "DANGEROUS_GOODS": r"dangerous|\bhazmat\b|\bdg\b",
+    "FRAGILE_HANDLING": r"fragile",
+    "HIGH_VALUE_SECURITY": r"high[- ]value|secur",
+    "OVERSIZED_CARGO": r"oversize|outsize|out-of-gauge",
+    "TEMPERATURE_CONTROLLED_2_8C": r"temperature|\b2\s*[-–]\s*8\b|cold|refrigerat",
+}
+_BETWEEN_AIRPORTS = r"(?:[^A-Za-z0-9]{1,12}|\s+(?:via|to|then)\s+)"
+
+
+def _price_forms(price: float) -> list[str]:
+    forms = {f"{price:,.2f}", f"{price:.2f}", f"{price:g}", f"{price:,}", str(price)}
+    if price == int(price):
+        forms |= {f"{int(price):,}", str(int(price))}
+    return [f for f in forms if f]
+
+
+def quote_fact_problems(body: str, facts: list[dict]) -> list[str]:
+    """Where the drafted quote doesn't state the stored facts: each lane's reference, route (airports in
+    order), price, and unmet services. Shown at Checkpoint 2 as a warning; it never blocks approval."""
+    refs = [f["lane_reference"] for f in facts if f.get("lane_reference")]
+    starts = {r: m.start() for r in refs if (m := re.search(re.escape(r), body, re.I))}
+    problems: list[str] = []
+    for f in facts:
+        ref = f["lane_reference"]
+        if ref not in starts:
+            problems.append(f"{ref}: lane reference not in the email.")
+            continue
+        # This lane's section: from its reference to the next lane's reference.
+        later = [p for p in starts.values() if p > starts[ref]]
+        section = body[starts[ref] : min(later, default=len(body))]
+        if not f["quoted"]:
+            continue
+        codes = re.findall(r"[A-Z]{3}", f.get("route") or "")
+        if codes and not re.search(_BETWEEN_AIRPORTS.join(codes), section):
+            problems.append(f"{ref}: route {' → '.join(codes)} not stated.")
+        price = f.get("price_per_ton")
+        if price is not None and not any(
+            re.search(rf"(?<![\d.,]){re.escape(x)}(?![\d])", section) for x in _price_forms(price)
+        ):
+            problems.append(f"{ref}: price {price:,.2f} {f.get('currency') or 'USD'}/ton not stated.")
+        for svc in f.get("services_not_fulfilled") or []:
+            if not re.search(SERVICE_WORDS.get(svc, re.escape(svc)), section, re.I):
+                problems.append(f"{ref}: doesn't say {svc.replace('_', ' ').lower()} can't be provided.")
+    return problems

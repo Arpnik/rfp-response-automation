@@ -1,12 +1,13 @@
 """Read the running app's data over its API to fill scenario placeholders."""
 
-import hashlib
 import json
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from ai_workflows.nodes._pricing import mock_price
 
 PRICEABLE = {"routed", "priced", "quoted"}
 
@@ -53,9 +54,8 @@ class Lane:
 
     @property
     def price(self) -> int:
-        """A stable made-up price per ton (USD) so reruns quote the same numbers."""
-        h = int(hashlib.sha256(self.ref.encode()).hexdigest(), 16)
-        return 900 + (h % 220) * 10
+        """A stable made-up price per ton (USD); the same as the app's 'Simulate pricing reply' button."""
+        return mock_price(self.ref)
 
 
 @dataclass

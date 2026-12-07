@@ -26,4 +26,6 @@ class ImportJobResponse(BaseModel):
     validation_errors: list[dict[str, Any]]
     created_at: datetime
     rfp_ref: str | None = None
+    source_text: str | None = None
+    extraction: dict[str, Any] | None = None
     flights_loaded: int | None = None

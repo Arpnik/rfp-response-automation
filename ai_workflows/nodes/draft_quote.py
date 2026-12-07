@@ -2,7 +2,7 @@
 
 from ai_workflows.llm.client import structured_call
 from ai_workflows.nodes._common import resuming, wait_for_human
-from ai_workflows.nodes._proposal import fallback_quote, lane_facts
+from ai_workflows.nodes._proposal import fallback_quote, lane_facts, quote_fact_problems
 from ai_workflows.nodes.parse_pricing_replies import save_price
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
@@ -57,19 +57,24 @@ def quote_approval(state: RfpWorkflowState) -> dict:
     if payload is None:
         with session_scope() as s:
             p = one(s, Proposal, state.proposal_id)
+            facts = lane_facts(s, state.rfp_id)
             payload = {
                 "proposal_id": p.id,
                 "proposal_ref": p.proposal_ref,
                 "subject": p.subject,
                 "body": p.body,
-                "lanes": lane_facts(s, state.rfp_id),
+                "lanes": facts,
+                # Code check of the LLM's text against the stored facts; a warning only, never a block.
+                "fact_problems": quote_fact_problems(p.body, facts),
             }
+    problems = payload.get("fact_problems") or []
     decision = wait_for_human(
         state,
         CheckpointType.QUOTE_APPROVAL,
         payload,
         node="quote_approval",
-        reasoning="The drafted quote is ready for review.",
+        reasoning="The drafted quote is ready for review."
+        + (f" Fact check: {len(problems)} problem(s): " + " ".join(problems) if problems else " Fact check passed."),
     )
     reviewer = decision.get("_decided_by") or "reviewer"
     action = decision.get("action", "approve")

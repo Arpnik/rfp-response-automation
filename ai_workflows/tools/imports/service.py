@@ -8,7 +8,8 @@ from sqlmodel import Session, select
 from ai_workflows.llm.client import structured_call
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
-from ai_workflows.persistence.repo import one
+from ai_workflows.persistence.repo import one, routing_settings
+from ai_workflows.tools.imports.documents import MAX_CHARS
 from ai_workflows.tools.imports.mapping import mapping_problems, match_headers
 from ai_workflows.tools.imports.reader import file_hash, list_sheets, read_sheet
 from ai_workflows.tools.imports.validate import validate_rows
@@ -17,7 +18,7 @@ from models.config.settings import get_settings
 from models.db.tables import Flight, ImportJob
 from models.domain.enums import Actor, ImportDataset, ImportSource, ImportStatus, MappingMethod, StepStatus
 from models.imports.rows import CANONICAL_FIELDS, FIELD_DESCRIPTIONS
-from models.llm.outputs import ColumnMappingBatch
+from models.llm.outputs import ColumnMappingBatch, LaneTextExtraction
 
 
 def store_file(content: bytes, file_name: str, subdir: str = "imports") -> tuple[str, str]:
@@ -251,6 +252,144 @@ def apply_mapping_decision(
     )
     if not reject:
         _record_validation(job_id, thread_ref)
+    return get_job(job_id)
+
+
+LANE_FIELDS = CANONICAL_FIELDS[ImportDataset.RFP_LANES]
+
+
+def create_text_import(
+    content: bytes,
+    file_name: str,
+    text: str,
+    source: ImportSource,
+    *,
+    source_ref: str | None = None,
+    thread_ref: str | None = None,
+    email_message_id: int | None = None,
+) -> ImportJob:
+    """RFP lanes from text with no table (an email body or a written request). Claude reads the lanes, or says it
+    can't. They're used straight away only in auto mode, when Claude is confident and every lane is complete;
+    otherwise a person confirms or corrects them, next to the text, before the RFP goes on."""
+    threshold = get_settings().triage_min_confidence
+    path, h = store_file(content, file_name)
+    text = text.strip()[:MAX_CHARS]
+    res = None
+    if text:
+        res = structured_call(
+            "lane_extraction",
+            LaneTextExtraction,
+            {"file_name": file_name, "text": text},
+            node="column_mapper",
+            action="llm_extract_lanes",
+            source_ref=f"file:{file_name}",
+            thread_ref=thread_ref,
+            email_message_id=email_message_id,
+        )
+    out = res.output if res else None
+    grid = [[getattr(ln, f) for f in LANE_FIELDS] for ln in out.lanes] if out else []
+    cannot = out is None or out.cannot_parse or not grid
+    if not text:
+        reason = "No text could be read from this file (it may be a scanned image)."
+    elif out is None:
+        reason = f"Claude could not read the text: {res.error if res else 'no answer'}"
+    elif cannot:
+        reason = out.cannot_parse_reason or "Claude found no lanes in this text."
+    else:
+        reason = out.reasoning
+    confidence = out.confidence if out else 0.0
+    with session_scope() as s:
+        auto = routing_settings(s).auto_approve_route_plan
+        job = ImportJob(
+            dataset=ImportDataset.RFP_LANES,
+            source=source,
+            source_ref=source_ref,
+            file_name=file_name,
+            file_hash=h,
+            stored_path=path,
+            threshold_used=threshold,
+            status=ImportStatus.NEEDS_MAPPING_REVIEW,
+            headers=LANE_FIELDS,
+            sample_rows=[list(map(_jsonable, r)) for r in grid],
+            row_count=len(grid),
+            mapping={f: f for f in LANE_FIELDS},
+            mapping_methods={f: MappingMethod.LLM.value for f in LANE_FIELDS},
+            mapping_confidence={f: confidence for f in LANE_FIELDS},
+            mapping_reasoning={f: reason for f in LANE_FIELDS},
+            source_text=text,
+        )
+        _validate_into(job, LANE_FIELDS, grid)
+        accepted = auto and not cannot and not job.validation_errors and confidence >= threshold
+        if accepted:
+            job.status = ImportStatus.MAPPED
+        job.extraction = {
+            "cannot_parse": cannot,
+            "reason": reason,
+            "confidence": confidence,
+            "auto_accepted": accepted,
+        }
+        s.add(job)
+        s.flush()
+        job_id = job.id
+        problems = len(job.validation_errors)
+    if accepted:
+        why = (
+            f"Auto mode: Claude read {len(grid)} lane(s) with confidence {confidence:.2f} (≥ {threshold}); used as is."
+        )
+    elif cannot:
+        why = f"Claude could not read the lanes: {reason} A person enters them, next to the text."
+    else:
+        why = (
+            f"Claude read {len(grid)} lane(s) with confidence {confidence:.2f}"
+            + (f"; {problems} value(s) missing or invalid" if problems else "")
+            + ("." if auto else "; auto mode is off.")
+            + " A person confirms or corrects them, next to the text."
+        )
+    record_step(
+        "column_mapper",
+        "lanes_from_text" if accepted else "lanes_from_text_review",
+        source_ref=f"file:{file_name}",
+        thread_ref=thread_ref,
+        import_job_id=job_id,
+        email_message_id=email_message_id,
+        status=StepStatus.DONE if accepted else StepStatus.WAITING_FOR_HUMAN,
+        confidence=confidence,
+        threshold=threshold,
+        reasoning=why,
+        output={"lanes": len(grid), "cannot_parse": cannot, "invalid_values": problems},
+    )
+    return get_job(job_id)
+
+
+def apply_lane_rows_decision(
+    job_id: int, rows: list[dict[str, Any]], reviewer: str, *, thread_ref: str | None = None
+) -> ImportJob:
+    """A person confirms or corrects lanes read from text. Every lane must be complete and valid."""
+    grid = [[r.get(f) if r.get(f) != "" else None for f in LANE_FIELDS] for r in rows]
+    valid, issues = validate_rows(LANE_FIELDS, grid, {f: f for f in LANE_FIELDS}, ImportDataset.RFP_LANES)
+    if not grid:
+        raise ValueError("Add at least one lane.")
+    if issues:
+        raise ValueError(
+            "; ".join(f"Lane {i.source_row - 1}, {(i.field or '').replace('_', ' ')}: {i.reason}" for i in issues)
+        )
+    with session_scope() as s:
+        job = one(s, ImportJob, job_id)
+        job.rows, job.row_count, job.valid_row_count, job.validation_errors = valid, len(valid), len(valid), []
+        job.sample_rows = [list(map(_jsonable, r)) for r in grid]
+        job.mapping_methods = {f: MappingMethod.HUMAN.value for f in LANE_FIELDS}
+        job.mapping_confidence = {f: 1.0 for f in LANE_FIELDS}
+        job.status = ImportStatus.MAPPED
+    record_step(
+        "column_mapper",
+        "human_lanes_decision",
+        actor=Actor.HUMAN,
+        thread_ref=thread_ref,
+        source_ref=f"human:{reviewer}",
+        import_job_id=job_id,
+        reasoning=f"{reviewer} confirmed {len(valid)} lane(s) read from the text.",
+        output={"lanes": valid},
+    )
     return get_job(job_id)
 
 

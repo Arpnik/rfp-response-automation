@@ -14,8 +14,9 @@ from ai_workflows.nodes._pricing import price_problem, priceable_lanes, pricing_
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import need, one, pricing_request_for
+from ai_workflows.tools.imports.documents import request_text
 from ai_workflows.tools.imports.service import create_import, get_job
-from ai_workflows.tools.triage.rules import SPREADSHEET_EXT
+from ai_workflows.tools.triage.rules import has_price_table
 from models.db.tables import EmailAttachment, EmailMessage, ImportJob, Lane, PricingResponse
 from models.domain.enums import CheckpointType, ImportDataset, ImportSource, ImportStatus, LaneStatus
 from models.llm.outputs import PricingReplyExtraction
@@ -75,8 +76,12 @@ def parse_pricing_replies(state: RfpWorkflowState) -> dict:
             for ln in priceable_lanes(s, state.rfp_id)
         ]
         atts = s.exec(select(EmailAttachment).where(EmailAttachment.email_message_id == email_id)).all()
-        sheet = next((a for a in atts if a.file_name.lower().endswith(SPREADSHEET_EXT)), None)
-        snap = (email.message_id, email.subject, email.body_text)
+        sheet = next((a for a in atts if has_price_table(a.file_name, Path(a.stored_path).read_bytes())), None)
+        # Prices written in an attached letter (.txt, .docx, .pdf, no table) are read along with the body.
+        docs = [(a.file_name, Path(a.stored_path).read_bytes()) for a in atts if a is not sheet]
+        snap = (email.message_id, email.subject, request_text(email.body_text, docs))
+        _, still_missing, _ = pricing_status(s, state.rfp_id)
+        unpriced = [ln.lane_ref for ln in still_missing]
     message_id, subject, body = snap
 
     entries: list[dict] = []
@@ -112,6 +117,22 @@ def parse_pricing_replies(state: RfpWorkflowState) -> dict:
                 }
                 for p in res.output.lanes
             ]
+            if res.output.cannot_parse:  # a person reads the email and enters the prices (pricing review)
+                why = (res.output.cannot_parse_reason or "the prices could not be read").rstrip(". ")
+                got = {(e["ref"] or "").upper() for e in entries}
+                entries += [
+                    {
+                        "ref": ref,
+                        "price": None,
+                        "currency": None,
+                        "unclear": True,
+                        "reason": f"Claude couldn't read the prices in this reply: {why}. "
+                        "Read the email and enter them.",
+                        "confidence": res.output.confidence,
+                    }
+                    for ref in unpriced
+                    if ref.upper() not in got
+                ]
     applied, ignored = [], []
     for e in entries:
         ref = (e["ref"] or "").upper()

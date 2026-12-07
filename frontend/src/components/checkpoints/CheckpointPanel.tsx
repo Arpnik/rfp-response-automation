@@ -70,14 +70,14 @@ function Form({ cp, importJobId }: { cp: Checkpoint; importJobId: number | null 
     case 'column_mapping_review':
       return (
         <p className="text-sm">
-          The lane file's columns need review.{' '}
+          The lane file needs review (its columns, or the lanes Claude read from text with no table).{' '}
           <Link
             className="text-blue-600 hover:underline"
             to={`/imports/${String(cp.payload.import_job_id ?? importJobId)}`}
           >
             Open the import ({String(cp.payload.file_name ?? '')}) →
           </Link>{' '}
-          The run continues as soon as you confirm the mapping there.
+          The run continues as soon as you confirm there.
         </p>
       );
     case 'transit_table_required':

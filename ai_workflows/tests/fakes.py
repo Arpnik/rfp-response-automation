@@ -53,8 +53,10 @@ def smart_responder(system: str, user: str):
         from models.domain.enums import Service
 
         lanes = _json_after(user, "Lanes (JSON")
+        shared = user.split("<<<", 1)[1].split(">>>", 1)[0].strip()
         out = []
         for ln in lanes:
+            ln["note"] = ln["note"] or shared
             kw = apply_keyword_rules(ln["note"], ln["lane_reference"])
             services = [x.value for x in kw.services]
             if "between 2 and 8 degrees" in ln["note"]:
@@ -71,8 +73,34 @@ def smart_responder(system: str, user: str):
                 )
             )
         return {"lanes": out}
+    if "RFP that has no table" in system:
+        text = user.split("<<<", 1)[1].rsplit(">>>", 1)[0]
+        lanes = []
+        for line in text.splitlines():
+            m = _re.search(r"\b([A-Z]{3}) to ([A-Z]{3})\b", line)
+            if not m:
+                continue
+            tons = _re.search(r"(\d+(?:\.\d+)?) tons", line)
+            days = _re.search(r"(\d+) days", line)
+            lanes.append(
+                {
+                    "origin": m.group(1),
+                    "destination": m.group(2),
+                    "tons": float(tons.group(1)) if tons else None,
+                    "max_transit_days": int(days.group(1)) if days else None,
+                    "requirements_text": line.split(":", 1)[1].strip() if ":" in line else None,
+                }
+            )
+        why = None if lanes else "No origin-destination pairs in the text."
+        return decision(
+            0.95 if lanes else 0.2, "lanes from the text", lanes=lanes, cannot_parse=not lanes, cannot_parse_reason=why
+        )
     if "extract prices from a reply" in system:
         body = user.split("Body:", 1)[1]
+        if "unreadable" in body:
+            return decision(
+                0.3, "garbled", lanes=[], cannot_parse=True, cannot_parse_reason="the rate sheet is garbled"
+            )
         lanes = []
         for m in _re.finditer(r"(RFP-\w{4}-L\d+)[^\d\n]*(\d[\d,]*(?:\.\d+)?)[^\n]*", body):
             per_kg = "kg" in m.group(0)

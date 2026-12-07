@@ -65,6 +65,10 @@ class ImportJob(SQLModel, table=True):
     validation_errors: list[dict[str, Any]] = _json(list)
     rows: list[dict[str, Any]] = _json(list)  # normalized rows, each with source_row
     created_at: datetime = _ts(nullable=False, default=True)
+    # Lanes read by Claude from text with no table (None for a table import): the text, and Claude's verdict
+    # {"cannot_parse", "reason", "confidence", "auto_accepted"}.
+    source_text: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    extraction: dict[str, Any] | None = _json_nullable()
 
 
 class EmailMessage(SQLModel, table=True):
@@ -297,6 +301,7 @@ class ProposalLane(SQLModel, table=True):
     total_price: float | None = None
     services_fulfilled: list[str] = _json(list)
     services_not_fulfilled: list[str] = _json(list)
+    decline_reason: str | None = None  # set for a lane the proposal declines (no route or price)
 
 
 class KickoffMeeting(SQLModel, table=True):

@@ -155,6 +155,9 @@ export interface ImportJob {
   created_at: string;
   rfp_ref: string | null;
   flights_loaded: number | null;
+  /** Set when the lanes were read by Claude from text with no table. */
+  source_text: string | null;
+  extraction: { cannot_parse: boolean; reason: string; confidence: number; auto_accepted: boolean } | null;
 }
 
 export interface Rfp {
@@ -229,6 +232,8 @@ export interface Proposal {
     total_price: number | null;
     services_fulfilled: string[];
     services_not_fulfilled: string[];
+    /** Set for a lane the proposal declines. */
+    decline_reason?: string | null;
   }[];
   kickoff: { id: number; scheduled_for: string; attendees: string[]; ics_ref: string } | null;
 }

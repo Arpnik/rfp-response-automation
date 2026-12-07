@@ -1,6 +1,7 @@
 """Shared pricing helpers: the lane table sent to pricing, which lanes still need a price, and price checks."""
 
 import csv
+import hashlib
 import io
 import math
 
@@ -99,3 +100,30 @@ def pricing_status(s: Session, rfp_id: int) -> tuple[list[Lane], list[Lane], lis
         else:
             priced.append(ln)
     return priced, missing, unclear
+
+
+# ---------- mock pricing team (dev / demo) ----------
+
+
+def mock_price(lane_ref: str) -> int:
+    """A stable made-up price per ton (USD), so reruns quote the same numbers. Shared with the simulator."""
+    h = int(hashlib.sha256(lane_ref.encode()).hexdigest(), 16)
+    return 900 + (h % 220) * 10
+
+
+def mock_pricing_reply(s: Session, rfp_id: int, rfp_ref: str) -> tuple[str, str, int]:
+    """(subject, body, lanes) of a pricing-team reply pricing every lane still missing or unclear. Like a
+    real reply, each price names the special services it includes."""
+    _priced, missing, unclear = pricing_status(s, rfp_id)
+    lines = []
+    for ln in missing + unclear:
+        r = selected_route(s, ln.id)
+        unmet = set(r.services_unmet) if r else set()
+        services = [x for x in ln.parsed_requirements if x not in unmet and x != "STANDARD_GENERAL_CARGO"]
+        incl = f", incl. {', '.join(x.replace('_', ' ').lower() for x in services)}" if services else ""
+        lines.append(f"{ln.lane_ref}  {ln.origin} -> {ln.destination}: {mock_price(ln.lane_ref):,} USD per ton{incl}")
+    body = (
+        f"Hi team,\n\nRates for {rfp_ref} below, all-in per ton:\n\n" + "\n".join(lines) + "\n\n"
+        "Valid for 30 days.\n\nRegards,\nPricing Desk"
+    )
+    return f"Re: [{rfp_ref}] Pricing request", body, len(lines)

@@ -3,7 +3,16 @@
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlmodel import Session, col, select
 
-from ai_workflows.tools.imports.service import apply_mapping_decision, create_import, load_transit_table, map_sheet
+from ai_workflows.tools.imports.documents import document_text
+from ai_workflows.tools.imports.reader import table_problem
+from ai_workflows.tools.imports.service import (
+    apply_lane_rows_decision,
+    apply_mapping_decision,
+    create_import,
+    create_text_import,
+    load_transit_table,
+    map_sheet,
+)
 from backend.app.persistence.session import get_session
 from backend.app.services import runtime
 from backend.app.services.checkpoints import resume_mapping_checkpoints, resume_transit_waiters
@@ -37,6 +46,18 @@ async def upload(
     content = await file.read()
     if not content:
         raise HTTPException(400, "The file is empty.")
+    name = file.filename or "upload"
+    if problem := table_problem(content, name):
+        if req.dataset != ImportDataset.RFP_LANES:
+            raise HTTPException(
+                422, f"{problem} Upload a table (CSV, Excel, a delimited .txt, or a table in Word/PDF)."
+            )
+        # An RFP with no table: Claude reads the lanes from the text; a person confirms them next to it.
+        text = document_text(name, content)
+        if text is None and not name.lower().endswith((".pdf", ".docx")):
+            text = content.decode("utf-8", errors="replace")
+        job = create_text_import(content, name, text or "", ImportSource.UPLOAD, source_ref=f"upload:{req.uploaded_by}")
+        return _finish(job)
     source = ImportSource.TRANSIT_TABLE if req.dataset == ImportDataset.TRANSIT_TABLE else ImportSource.UPLOAD
     job = create_import(
         content, file.filename or "upload", req.dataset, source, source_ref=f"upload:{req.uploaded_by}", sheet=req.sheet
@@ -70,6 +91,13 @@ def mapping_decision(
         if not req.sheet:
             raise HTTPException(400, "Choose a sheet first.")
         job = map_sheet(import_id, req.sheet, thread_ref=thread)
+    elif job.source_text is not None and not req.reject:  # lanes read from text: the reviewer sends the lanes
+        if req.rows is None:
+            raise HTTPException(400, "Send the confirmed lanes.")
+        try:
+            job = apply_lane_rows_decision(import_id, req.rows, req.reviewer, thread_ref=thread)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
     elif job.status == ImportStatus.NEEDS_MAPPING_REVIEW or req.mapping or req.reject:
         try:
             job = apply_mapping_decision(import_id, req.mapping, req.reviewer, reject=req.reject, thread_ref=thread)

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from typing import Any
 
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -34,8 +35,22 @@ def engine() -> Engine:
     return _override or get_engine()
 
 
+# Columns added after release. There are no migrations yet, so a missing nullable column is added on startup
+# and existing data is kept (create_all only creates missing tables).
+ADDED_COLUMNS = [
+    ("proposal_lane", "decline_reason", "VARCHAR"),
+    ("import_job", "source_text", "TEXT"),
+    ("import_job", "extraction", "JSON"),
+]
+
+
 def init_db() -> None:
     SQLModel.metadata.create_all(engine())
+    insp = inspect(engine())
+    with engine().begin() as conn:
+        for table, column, sql_type in ADDED_COLUMNS:
+            if column not in {c["name"] for c in insp.get_columns(table)}:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
 
 
 @contextmanager

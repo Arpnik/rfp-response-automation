@@ -152,3 +152,117 @@ def test_attachment_preview_and_inline_view(client, monkeypatch):
     assert rfps, "the email should be triaged as an RFP"
     detail = client.get(f"/rfps/{rfps[0]['rfp_ref']}").json()  # original email's files are on the RFP too
     assert {a["file_name"] for a in detail["attachments"]} == set(ids)
+
+
+def test_simulate_pricing_reply_prices_every_open_lane(client, monkeypatch):
+    from models.config.settings import get_settings
+
+    monkeypatch.setenv("PRICING_EMAIL_PASSWORD", "")  # never send for real from a test: inject instead
+    get_settings.cache_clear()
+    upload(client, DATA.read_bytes(), DATA.name, "transit_table", "Transit Table")
+    df = pd.read_excel(DATA, sheet_name="Shipper RFP").iloc[1:3]  # MEX→CDG, DFW→MEX: both routable
+    buf = io.BytesIO()
+    df.to_csv(buf, index=False)
+    job = upload(client, buf.getvalue(), "rfp.csv", "rfp_lanes").json()
+    ref = client.post("/rfps", json={"import_job_id": job["id"], "sender_address": "new@shipper.test"}).json()[
+        "rfp_ref"
+    ]
+    client.post(f"/rfps/{ref}/shipper/decision", json={"action": "approve", "reviewer": "alex", "name": "New Co"})
+    cp = next(c for c in client.get(f"/rfps/{ref}").json()["checkpoints"] if c["status"] == "pending")
+    assert cp["type"] == "route_plan_approval"
+    decision = {"status": "approved", "reviewer": "alex", "decision": {"action": "approve"}}
+    client.post(f"/rfps/{ref}/checkpoints/{cp['id']}/decision", json=decision)
+    assert client.get(f"/rfps/{ref}").json()["rfp"]["waiting_on"] == "pricing"
+
+    r = client.post(f"/dev/rfps/{ref}/simulate-pricing-reply").json()
+    assert r["via"] == "inject" and r["lanes"] == 2
+    detail = client.get(f"/rfps/{ref}").json()
+    assert detail["pricing"]["priced"] == 2  # both read; the run moved on to the quote
+    assert any(c["type"] == "quote_approval" and c["status"] == "pending" for c in detail["checkpoints"])
+    reply = next(e for e in client.get(f"/rfps/{ref}/emails").json()["emails"] if e["kind"] == "pricing_reply")
+    assert "incl. dangerous goods" in reply["body_text"]  # each price names the services it includes
+    # Nothing left to price.
+    assert client.post(f"/dev/rfps/{ref}/simulate-pricing-reply").status_code == 409
+
+
+LETTER = (
+    "Hi team, please quote:\n"
+    "- MEX to CDG, 12.3 tons, 11 days: dangerous goods on every leg\n"
+    "- DFW to MEX, 36.2 tons, 17 days\n"
+)
+
+
+def _lanes(job):
+    return [dict(zip(job["headers"], r, strict=False)) for r in job["sample_rows"]]
+
+
+def test_an_rfp_file_without_a_table_is_read_by_claude_and_confirmed(client):
+    samples = Path(__file__).resolve().parents[2] / "data" / "samples"
+    # The written request names the 7 routes but no tons or days: Claude reads what it can; a person completes it.
+    for name in ("shipper_request.txt", "shipper_request.docx", "shipper_request.pdf"):
+        r = upload(client, (samples / name).read_bytes(), name, "rfp_lanes")
+        assert r.status_code == 200, r.text
+        job = r.json()
+        assert job["status"] == "needs_mapping_review" and job["source_text"], name
+        assert job["row_count"] == 7 and job["valid_row_count"] == 0 and not job["extraction"]["cannot_parse"]
+    lanes = _lanes(job)
+    assert (lanes[0]["origin"], lanes[0]["destination"], lanes[0]["tons"]) == ("MEX", "CDG", None)
+
+    url = f"/imports/{job['id']}/mapping/decision"
+    r = client.post(url, json={"reviewer": "alex", "rows": lanes})
+    assert r.status_code == 422 and "Lane 1, tons" in r.json()["detail"]  # incomplete lanes are refused
+    for i, ln in enumerate(lanes):
+        ln["tons"], ln["max_transit_days"] = 10 + i, "12"
+    r = client.post(url, json={"reviewer": "alex", "rows": lanes}).json()
+    assert r["status"] == "mapped" and r["valid_row_count"] == 7
+
+    # Nothing Claude can read: flagged as cannot-parse, with an empty lane table for a person to fill.
+    r = upload(client, b"Thanks for the call yesterday, talk soon.", "note.txt", "rfp_lanes").json()
+    assert r["status"] == "needs_mapping_review" and r["extraction"]["cannot_parse"] and r["row_count"] == 0
+    assert "No origin-destination pairs" in r["extraction"]["reason"]
+    # Only RFP lanes are read from text; a transit table still needs a real table.
+    assert upload(client, b"just words", "x.txt", "transit_table").status_code == 422
+
+
+def test_text_lanes_skip_review_only_in_auto_mode_when_confident(client):
+    r = upload(client, LETTER.encode(), "letter.txt", "rfp_lanes").json()
+    assert r["status"] == "needs_mapping_review" and not r["extraction"]["auto_accepted"]  # auto mode is off
+    body = {"priority": "fewest_legs_then_transit", "max_legs": 2, "changed_by": "alex"}
+    client.put("/settings/route-priority", json={**body, "auto_approve_route_plan": True})
+    r = upload(client, LETTER.encode() + b" ", "letter2.txt", "rfp_lanes").json()
+    assert r["status"] == "mapped" and r["valid_row_count"] == 2 and r["extraction"]["auto_accepted"]
+    r = upload(client, b"- FRA to JFK, 5 tons\n", "partial.txt", "rfp_lanes").json()  # no time limit: a person checks
+    assert r["status"] == "needs_mapping_review"
+
+
+def test_an_emailed_rfp_without_a_table_waits_for_the_lanes_then_runs(client, monkeypatch):
+    from models.config.settings import get_settings
+
+    monkeypatch.setenv("DEV_EMAIL_INJECTION", "true")
+    get_settings.cache_clear()
+    body = {"from_address": "buyer@shipper.test", "subject": "RFP for air freight", "body_text": LETTER}
+    assert client.post("/dev/inject-email", json=body).status_code < 300
+    rfp = client.get("/rfps").json()
+    rfp = (rfp["items"] if isinstance(rfp, dict) else rfp)[0]
+    detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
+    cp = next(c for c in detail["checkpoints"] if c["status"] == "pending")
+    assert cp["type"] == "column_mapping_review"
+    job = client.get(f"/imports/{cp['payload']['import_job_id']}").json()
+    assert job["source_text"].startswith("Hi team") and job["valid_row_count"] == 2
+    r = client.post(f"/imports/{job['id']}/mapping/decision", json={"reviewer": "alex", "rows": _lanes(job)})
+    assert r.json()["status"] == "mapped"
+    detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
+    assert [(ln["origin"], ln["destination"]) for ln in detail["lanes"]] == [("MEX", "CDG"), ("DFW", "MEX")]
+    lane = client.get(f"/rfps/{rfp['rfp_ref']}/lanes/{detail['lanes'][0]['lane_ref']}").json()
+    assert "dangerous goods" in lane["raw_requirements_text"]  # each lane keeps its own words from the text
+
+
+def test_an_import_with_nothing_to_map_can_be_rejected(client):
+    """An import already stuck in review with no columns (from before the upload check) can be rejected."""
+    from ai_workflows.tools.imports.service import create_import
+    from models.domain.enums import ImportDataset, ImportSource
+
+    job = create_import(b"%PDF-1.4 no table", "letter.pdf", ImportDataset.RFP_LANES, ImportSource.UPLOAD)
+    assert job.status == "needs_mapping_review" and job.headers == []
+    r = client.post(f"/imports/{job.id}/mapping/decision", json={"reviewer": "alex", "mapping": None, "reject": True})
+    assert r.status_code == 200 and r.json()["status"] == "rejected"

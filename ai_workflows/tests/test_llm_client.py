@@ -54,7 +54,7 @@ def test_accepted_above_threshold_and_audited(sqlite_db):
     assert "Please quote JFK to CDG" in fake.calls[0]["user"]
     assert fake.calls[0]["kwargs"]["output_config"]["format"]["type"] == "json_schema"
     (step,) = _steps(sqlite_db)
-    assert step.model and step.model_params["effort"] and step.prompt_version == "email_triage@v1"
+    assert step.model and step.model_params["effort"] and step.prompt_version == "email_triage@v2"
     assert step.evidence[0]["quote"] == "Please quote JFK to CDG" and step.threshold == 0.85
     assert step.source_ref and step.reasoning
 

@@ -39,7 +39,11 @@ def kickoff_and_persist(state: RfpWorkflowState) -> dict:
             for ln in lanes_for(s, state.rfp_id):
                 if ln.status == LaneStatus.QUOTED:
                     ln.status = LaneStatus.ACCEPTED
-            lanes = s.exec(select(ProposalLane).where(ProposalLane.proposal_id == p.id)).all()
+            lanes = [  # the quoted lanes; declined ones are stored too, with their reason
+                pl
+                for pl in s.exec(select(ProposalLane).where(ProposalLane.proposal_id == p.id)).all()
+                if pl.decline_reason is None
+            ]
             attendees = [a for a in [address, get_settings().app_email] if a]
             ics = write_ics(
                 p.proposal_ref,

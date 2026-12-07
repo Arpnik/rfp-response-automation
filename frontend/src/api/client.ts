@@ -83,6 +83,7 @@ export const api = {
       sheet?: string | null;
       mapping?: Record<string, string | null> | null;
       reject?: boolean;
+      rows?: Record<string, unknown>[];
     },
   ) => request<ImportJob>(`/imports/${id}/mapping/decision`, json('POST', body)),
 
@@ -93,6 +94,7 @@ export const api = {
     sender_address: string;
     sender_name?: string;
     subject?: string;
+    notes?: string;
   }) => request<Rfp>('/rfps', json('POST', body)),
   rfp: (ref: string) => request<RfpDetail>(`/rfps/${ref}`),
   progress: (ref: string) => request<RfpProgress>(`/rfps/${ref}/progress`),
@@ -119,6 +121,11 @@ export const api = {
   ) => request<unknown>(`/rfps/${ref}/shipper/decision`, json('POST', body)),
   action: (ref: string, action: 'send_followup' | 'manual_prices' | 'retry', reviewer: string) =>
     request<unknown>(`/rfps/${ref}/actions`, json('POST', { action, reviewer })),
+  simulatePricingReply: (ref: string) =>
+    request<{ via: 'email' | 'inject'; lanes: number; message: string }>(
+      `/dev/rfps/${ref}/simulate-pricing-reply`,
+      json('POST', {}),
+    ),
   reschedule: (ref: string, scheduled_for: string, reviewer: string) =>
     request<Proposal>(`/rfps/${ref}/kickoff`, json('PUT', { scheduled_for, reviewer })),
 

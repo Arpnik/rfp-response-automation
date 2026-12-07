@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from ai_workflows.graphs.decisions import decide
 from ai_workflows.graphs.runner import WorkflowRunner
@@ -23,6 +23,7 @@ from models.db.tables import (
     Lane,
     Proposal,
     ProposalLane,
+    ReviewItem,
     Rfp,
     Shipper,
 )
@@ -150,7 +151,12 @@ def test_full_flow_accept(world):
     with Session(engine) as s:
         prop = s.exec(select(Proposal)).one()
         assert prop.status == "accepted" and prop.reason == "the routing is fast"
-        assert len(s.exec(select(ProposalLane)).all()) == len(priced_refs)
+        rows = s.exec(select(ProposalLane)).all()
+        assert len([r for r in rows if r.decline_reason is None]) == len(priced_refs)
+        # Declined lanes are stored too, with their reason, so the record matches the email.
+        declined = [r for r in rows if r.decline_reason]
+        assert declined and len(rows) == len(s.exec(select(Lane)).all())
+        assert all(r.route_id is None and r.price_per_ton is None for r in declined)
         meeting = s.exec(select(KickoffMeeting)).one()
         assert meeting.scheduled_for.hour == 10
     n_before = len(sender.sent)
@@ -516,3 +522,196 @@ def test_reprocess_reads_a_reply_again_with_guards(world, monkeypatch):
     # A new-RFP email would start a second RFP.
     with pytest.raises(ReprocessRefused, match="Only pricing and shipper replies"):
         reprocess_email(rfp_email, "alex", runner)
+
+
+def test_requirements_come_from_an_attached_request_file(world):
+    """The brief's 'unstructured text file': a lane table without a requirements column, plus the shipper's
+    written request as a .txt attachment."""
+    import io as _io
+
+    from openpyxl import Workbook
+
+    runner, _sender, engine = world
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Origin (airport)", "Destination (airport)", "Tons of freight", "Maximum transit time (days)"])
+    ws.append(["MEX", "CDG", 12.3, 11])
+    ws.append(["DFW", "MEX", 36.2, 17])
+    buf = _io.BytesIO()
+    wb.save(buf)
+    request = b"MEX to CDG: please arrange dangerous-goods handling on every leg."
+    atts = [
+        AttachmentData(file_name="lanes.xlsx", content=buf.getvalue()),
+        AttachmentData(file_name="request.txt", content=request),
+    ]
+    process_inbound(inbound(SHIPPER, "RFP", "Lanes attached, requirements in the note.", "<txt@acme>", atts), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(runner, pending(engine, rfp.id, "shipper_review").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a")
+    with Session(engine) as s:
+        lanes = s.exec(select(Lane).order_by(col(Lane.seq))).all()
+    assert len(lanes) == 2
+    assert all("--- Attached file: request.txt ---" in (ln.raw_requirements_text or "") for ln in lanes)
+    assert "DANGEROUS_GOODS" in lanes[0].parsed_requirements  # read from the attached file
+
+
+def test_pricing_reply_naming_only_the_rfp_with_a_price_sheet(world):
+    """Regression: '[RFP-XXXX]' in the subject and prices in an attached CSV was held as 'unknown reference',
+    because the RFP code was only registered once the proposal existed."""
+    runner, _sender, engine = world
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name="Acme", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(1, 2)))
+    process_inbound(inbound(SHIPPER, "RFP", "lanes attached", "<r9@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    sheet = AttachmentData(
+        file_name="prices.csv", content=f"lane_reference,price_per_ton,currency\n{rfp.rfp_ref}-L01,2100,USD\n".encode()
+    )
+    process_inbound(
+        inbound(PRICING, f"Re: [{rfp.rfp_ref}] Pricing request", "Rates attached.", "<ps@x>", [sheet]), runner
+    )
+    with Session(engine) as s:
+        assert s.exec(select(ReviewItem)).first() is None  # not held for review
+    assert pending(engine, rfp.id, "quote_approval") is not None  # priced from the sheet; quote drafted
+
+
+def test_rfp_and_prices_as_tables_in_word_documents(world, tmp_path):
+    """Lanes as a table in a .docx RFP, and prices as a table in a .docx pricing reply."""
+    from docx import Document
+
+    def docx(rows):
+        d = Document()
+        d.add_paragraph("See the table below.")
+        t = d.add_table(rows=len(rows), cols=len(rows[0]))
+        for r, row in enumerate(rows):
+            for c, v in enumerate(row):
+                t.cell(r, c).text = str(v)
+        p = tmp_path / f"t{len(rows)}{len(rows[0])}.docx"
+        d.save(p)
+        return p.read_bytes()
+
+    runner, _sender, engine = world
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name="Acme", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    rfp_doc = docx(
+        [
+            ["Origin", "Destination", "Tons", "Max transit (days)", "Special requirements"],
+            ["MEX", "CDG", "12.3", "11", "please arrange dangerous-goods handling on every leg"],
+        ]
+    )
+    process_inbound(
+        inbound(
+            SHIPPER,
+            "RFP",
+            "Lanes in the attached document.",
+            "<d1@acme>",
+            [AttachmentData(file_name="rfp.docx", content=rfp_doc)],
+        ),
+        runner,
+    )
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+        lane = s.exec(select(Lane)).one()
+    assert (lane.origin, lane.destination, lane.tons, lane.max_transit_days) == ("MEX", "CDG", 12.3, 11)
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    price_doc = docx([["Lane reference", "Price per ton", "Currency"], [f"{rfp.rfp_ref}-L01", "2100", "USD"]])
+    process_inbound(
+        inbound(
+            PRICING,
+            f"Re: [{rfp.rfp_ref}] Pricing request",
+            "Rates attached.",
+            "<d2@x>",
+            [AttachmentData(file_name="prices.docx", content=price_doc)],
+        ),
+        runner,
+    )
+    with Session(engine) as s:
+        assert s.exec(select(Lane)).one().status == LaneStatus.PRICED
+    assert pending(engine, rfp.id, "quote_approval") is not None
+
+
+def test_prices_in_an_attached_letter_and_an_unreadable_reply(world):
+    """Prices written in an attached .txt letter are read with the body; a reply Claude can't read goes to a person."""
+    runner, _sender, engine = world
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name="Acme", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    csv = b"origin,destination,tons,max_transit_days,requirements\nMEX,CDG,12.3,11,none\nDFW,MEX,36.2,17,none\n"
+    process_inbound(
+        inbound(SHIPPER, "RFP", "Lanes attached.", "<p1@acme>", [AttachmentData(file_name="l.csv", content=csv)]),
+        runner,
+    )
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    letter = f"Dear team,\n{rfp.rfp_ref}-L01 MEX-CDG: 2100 USD per ton.\n".encode()
+    process_inbound(
+        inbound(
+            PRICING,
+            f"Re: [{rfp.rfp_ref}] Pricing",
+            "Our rates are in the letter.",
+            "<p2@x>",
+            [AttachmentData(file_name="rates.txt", content=letter)],
+        ),
+        runner,
+    )
+    with Session(engine) as s:
+        lanes = {ln.seq: ln for ln in s.exec(select(Lane)).all()}
+    assert lanes[1].status == LaneStatus.PRICED and lanes[2].status != LaneStatus.PRICED
+
+    process_inbound(inbound(PRICING, f"Re: [{rfp.rfp_ref}] Pricing", "unreadable #### 9?0 /t", "<p3@x>"), runner)
+    cp = pending(engine, rfp.id, "pricing_review")
+    assert cp is not None
+    (lane,) = cp.payload["lanes"]  # L01 keeps its price; only the unpriced lane needs a person
+    assert lane["state"] == "unclear" and "couldn't read the prices" in lane["reason"]
+    assert "unreadable" in lane["raw_text"]  # the reviewer sees the email text
+
+
+def test_a_lane_with_a_blank_requirements_cell_is_read_from_the_email(world):
+    """One blank cell in the requirements column: that lane is read from the whole request, not left empty."""
+    runner, _sender, engine = world
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name="Acme", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    csv = (
+        b"origin,destination,tons,max_transit_days,requirements\n"
+        b"MEX,CDG,12.3,11,dangerous goods on every leg\nDFW,MEX,36.2,17,\n"
+    )
+    body = "Lanes attached. Standard general cargo is fine for DFW to MEX, no special services needed."
+    process_inbound(
+        inbound(SHIPPER, "RFP", body, "<b1@acme>", [AttachmentData(file_name="l.csv", content=csv)]), runner
+    )
+    with Session(engine) as s:
+        lanes = {ln.seq: ln for ln in s.exec(select(Lane)).all()}
+    assert lanes[2].parsed_requirements == ["STANDARD_GENERAL_CARGO"]
+    assert lanes[1].parsed_requirements == ["DANGEROUS_GOODS"]  # a lane with its own note still uses it

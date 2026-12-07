@@ -12,7 +12,7 @@ from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import lanes_for, one
 from ai_workflows.tools.requirements.keywords import apply_keyword_rules
 from models.config.settings import get_settings
-from models.db.tables import Lane
+from models.db.tables import Lane, Rfp
 from models.domain.enums import Actor, CheckpointType, Service
 from models.llm.outputs import RequirementExtractionBatch
 from models.workflow.state import RfpWorkflowState
@@ -62,14 +62,33 @@ def _parse_all(state: RfpWorkflowState) -> list[dict]:
             (ln.id, ln.lane_ref, ln.origin, ln.destination, ln.raw_requirements_text)
             for ln in lanes_for(s, state.rfp_id)
         ]
+        request = (one(s, Rfp, state.rfp_id).raw_text or "").strip()
     flagged: list[dict] = []
     for start in range(0, len(lanes), BATCH_SIZE):
         batch = lanes[start : start + BATCH_SIZE]
         refs = [b[1] for b in batch]
+        # No per-lane column: every lane carries the same request text (email body + attached files). Send it
+        # once, not once per lane, so a long attached document isn't repeated 20 times.
+        notes = {t for *_, t in batch}
+        shared = notes.pop() if len(notes) == 1 and len(batch) > 1 else None
+        # A lane with a blank note (an empty cell, or nothing read for it) is read from the whole request.
+        if shared is None and request and any(not (t or "").strip() for *_, t in batch):
+            shared = request
         res = structured_call(
             "requirement_extraction",
             RequirementExtractionBatch,
-            {"lanes": [{"lane_reference": r, "origin": o, "destination": d, "note": t} for _, r, o, d, t in batch]},
+            {
+                "shared_request": shared or "(none: each lane has its own note)",
+                "lanes": [
+                    {
+                        "lane_reference": r,
+                        "origin": o,
+                        "destination": d,
+                        "note": None if shared and (shared == t or not (t or "").strip()) else t,
+                    }
+                    for _, r, o, d, t in batch
+                ],
+            },
             node="parse_requirements",
             action=f"llm_batch_{start // BATCH_SIZE + 1}",
             source_ref=f"lanes:{refs[0]}..{refs[-1]}",
@@ -77,7 +96,7 @@ def _parse_all(state: RfpWorkflowState) -> list[dict]:
         )
         by_ref = {x.lane_reference.upper(): x for x in (res.output.lanes if res.output else [])}
         for lane_id, ref, _o, _d, text in batch:
-            kw = apply_keyword_rules(text, ref)
+            kw = apply_keyword_rules(text if (text or "").strip() else (shared or ""), ref)
             out = by_ref.get(ref.upper())
             problems: list[str] = []
             if out is None:

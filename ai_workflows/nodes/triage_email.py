@@ -17,6 +17,7 @@ from ai_workflows.persistence.repo import (
     open_proposals_by_sender,
     sent_message_refs,
 )
+from ai_workflows.tools.imports.documents import request_text
 from ai_workflows.tools.references.codes import rfp_root
 from ai_workflows.tools.triage.pipeline import TriageContext, TriageOutcome, triage
 from models.config.settings import get_settings
@@ -85,7 +86,8 @@ def triage_email(email_id: int) -> TriageOutcome:
                 "from_header": f"{e.from_name or ''} <{e.from_address}>",
                 "subject": e.subject,
                 "attachments": ", ".join(a.file_name for a in e.attachments) or "none",
-                "body": e.body_text[:8000],
+                # The body plus the text of any attached letter (.txt, .docx, .pdf): an RFP may be written there.
+                "body": request_text(e.body_text, [(a.file_name, a.content) for a in e.attachments])[:8000],
             },
             node="triage_email",
             action="llm_triage",

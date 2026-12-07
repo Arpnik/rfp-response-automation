@@ -2,16 +2,17 @@
 
 <img src="images/logo.webp" alt="AirQuote logo" width="96" />
 
-AirQuote (repository `rfp-response-automation`) is an AI-assisted app that helps an air-freight client's RFP Response Team turn a shipper's Request for Proposal into a priced, routed quote, with humans approving key decisions and a live view of what the AI agents are doing.
+AirQuote (repo `rfp-response-automation`) helps an air-freight RFP Response Team turn a shipper's Request for Proposal into a routed, priced quote. AI agents do the work, people approve the key decisions, and the UI shows every agent step live.
 
-See [Design.md](Design.md) for the full design (v0.8; section 20 lists the changes made while building).
+Full design: [Design.md](Design.md) (v0.8; section 20 lists changes made while building).
 
-**License:** PolyForm Noncommercial 1.0.0. Commercial use is not permitted; for a commercial license, contact the owner, arpniksingh. See [LICENSE.md](LICENSE.md).
+**License:** PolyForm Noncommercial 1.0.0. No commercial use; for a commercial license, contact the owner, arpniksingh. See [LICENSE.md](LICENSE.md).
 
 ## Contents
 
+- [Quick start](#quick-start)
 - [Architecture](#architecture)
-- [Repository layout](#repository-layout)
+- [Repository structure](#repository-structure)
 - [How route planning works](#how-route-planning-works)
 - [1. Prerequisites](#1-prerequisites)
 - [2. Install](#2-install)
@@ -24,7 +25,21 @@ See [Design.md](Design.md) for the full design (v0.8; section 20 lists the chang
 - [9. Tests, linting, and CI](#9-tests-linting-and-ci)
 - [10. Switching email provider](#10-switching-email-provider)
 - [11. Troubleshooting](#11-troubleshooting)
+- [Assumptions](#assumptions)
+- [Future scope](#future-scope)
 - [License](#license)
+
+## Quick start
+
+With [Docker Desktop](https://www.docker.com/products/docker-desktop/) installed:
+
+```bash
+git clone <this repo> rfp-response-automation && cd rfp-response-automation
+cp .env.example .env          # fill in the required keys (section 3)
+docker compose up --build     # database, backend on :8000, UI on :5173
+```
+
+Open <http://localhost:5173>, then follow the [first run walkthrough](#7-first-run-walkthrough). For development with hot reload, see [section 6](#6-run-the-app).
 
 ## Architecture
 
@@ -55,217 +70,216 @@ models/            every Pydantic / SQLModel model, shared by all of the above
 scripts/simulator/ plays the pricing team (real mailbox or inject), shippers and others (inject)
 ```
 
-- **Email in:** the poller reads the app mailbox over IMAP. Each new email is stored once, then triaged: references first, then rules, then Claude. It then starts an RFP run or resumes the run it belongs to.
-- **Email out:** everything the app sends goes through one outbox. The outbox adds the reference code to the subject, an `X-RFP-Ref` header, and the footer.
-- **Humans:** wherever the graph needs a decision, it pauses at a checkpoint. The UI shows a form for it, and the backend resumes the graph once the decision is recorded.
-- **Shippers** are never configured. They are discovered from mail arriving in the app inbox, and a person approves each new sender.
-- **Email provider:** worked out from each account's address. A `@yahoo.com` address uses Yahoo's servers, a `@gmail.com` address Gmail's, and so on. Only `ai_workflows/integrations/email/config.py` knows about providers (section 10).
+- **Email in:** the poller reads the app mailbox over IMAP. Each email is stored once and triaged (references, then rules, then Claude). It then starts an RFP run or resumes the run it belongs to.
+- **Email out:** one outbox adds the reference code to the subject, an `X-RFP-Ref` header, and a footer.
+- **Humans:** where a decision is needed, the graph pauses at a checkpoint. The UI shows its form, and the backend resumes the graph once the decision is saved.
+- **Shippers** are never configured. They are discovered from incoming mail, and a person approves each new sender.
+- **Email provider:** picked from each account's address (`@yahoo.com` → Yahoo, `@gmail.com` → Gmail, …). Only `ai_workflows/integrations/email/config.py` knows about providers ([section 10](#10-switching-email-provider)).
 
-## Repository layout
+## Repository structure
 
-| Folder | What it holds |
-|---|---|
-| `frontend/` | React + TypeScript UI (Vite, Tailwind, React Query) |
-| `backend/` | FastAPI app: REST, WebSocket, background email poller |
-| `ai_workflows/` | LangGraph graph, LlamaIndex LLM calls, routing, imports, triage, email, persistence |
-| `models/` | Every Pydantic / SQLModel model, shared by all of the above |
-| `scripts/simulator/` | Email simulator; scenarios split into `pricing/`, `shipper/`, `other/`, `suites/` |
-| `scripts/hooks/` | Helpers used by the pre-commit hooks |
-| `.github/workflows/` | CI on push and pull request to `main` |
-| `data/` | Mock data: `Air_Freight_RFP_Mock_Data.xlsx` (Shipper RFP + Transit Table) |
+```
+rfp-response-automation/
+├── ai_workflows/                 # the agents: LangGraph graph, LLM calls, tools
+│   ├── graphs/                   #   RFP graph and its runner (one thread per RFP)
+│   ├── nodes/                    #   one file per graph step (triage, plan_routes, draft_quote, …)
+│   ├── llm/                      #   Claude client and prompts/*.txt (versioned)
+│   ├── tools/                    #   deterministic logic
+│   │   ├── routing/              #     transit graph and route engine
+│   │   ├── imports/              #     CSV/Excel reading, column mapping, validation
+│   │   ├── requirements/         #     service keyword rules
+│   │   ├── triage/               #     email labelling rules
+│   │   ├── references/           #     RFP-/PRP- reference codes
+│   │   └── shipper_matching/
+│   ├── integrations/             #   email (SMTP/IMAP, provider presets), calendar (.ics)
+│   ├── observability/            #   agent-step audit trail, Langfuse / local trace log
+│   ├── persistence/              #   database session and queries
+│   └── tests/
+├── backend/                      # FastAPI: REST, WebSocket, email poller
+│   ├── app/
+│   │   ├── routes/               #   inbox, rfps, imports, shippers, settings, steps, dev
+│   │   ├── services/             #   checkpoints, progress, runtime (the graph runner)
+│   │   ├── realtime/             #   WebSocket hub for live steps
+│   │   └── persistence/
+│   ├── tests/
+│   └── Dockerfile
+├── frontend/                     # React + TypeScript (Vite, Tailwind, React Query)
+│   ├── src/
+│   │   ├── pages/                #   Inbox, Imports, RFPs, Shippers, Orchestration, Settings
+│   │   ├── components/           #   checkpoint forms, progress graph, orchestration panel, ui
+│   │   ├── api/                  #   REST client, types, WebSocket
+│   │   └── lib/
+│   ├── nginx.conf
+│   └── Dockerfile
+├── models/                       # every Pydantic / SQLModel model, shared by all packages
+│   ├── api/  (request/, response/)
+│   ├── db/                       #   database tables
+│   ├── domain/                   #   enums and domain types
+│   ├── llm/                      #   structured LLM outputs
+│   ├── config/                   #   settings from .env, user settings
+│   └── workflow/                 #   graph state
+├── scripts/
+│   ├── simulator/                # email simulator; scenarios/{pricing,shipper,other,suites}/
+│   └── hooks/                    # pre-commit helpers
+├── data/Air_Freight_RFP_Mock_Data.xlsx   # mock RFP + transit table
+├── .github/workflows/ci.yml
+├── docker-compose.yml
+├── .env.example
+├── pyproject.toml / uv.lock      # uv workspace
+└── Design.md
+```
 
 ## How route planning works
 
-From a transit-table upload to the route chosen for each lane. There are four stages:
+From a transit-table upload to a chosen route per lane, in four stages:
 
-1. A transit table is imported, and its flights go into an in-memory graph.
+1. A transit table is imported into an in-memory flight graph.
 2. An RFP arrives, and each lane's required services are worked out.
-3. Every possible route is found and checked against the lane's needs.
+3. Every route is found and checked against the lane's needs.
 4. A person reviews and approves the routes.
 
-Only stage 2 uses the LLM to read services, and only on the RFP side. The services a flight offers are always read with fixed rules. Routing itself is deterministic: the same graph, lane, and settings always give the same routes.
+Only stage 2 uses the LLM, and only to read the RFP. Flight services are read with fixed rules, and routing is deterministic: the same graph, lane, and settings always give the same routes.
 
 ### Special services
 
-There are six fixed services (`models/domain/enums.py`):
-- `STANDARD_GENERAL_CARGO`
-- `FRAGILE_HANDLING`
-- `DANGEROUS_GOODS`
-- `HIGH_VALUE_SECURITY`
-- `OVERSIZED_CARGO`
-- `TEMPERATURE_CONTROLLED_2_8C`
+Six fixed services (`models/domain/enums.py`): `STANDARD_GENERAL_CARGO`, `FRAGILE_HANDLING`, `DANGEROUS_GOODS`, `HIGH_VALUE_SECURITY`, `OVERSIZED_CARGO`, `TEMPERATURE_CONTROLLED_2_8C`.
 
-Flights and lanes are both reduced to this list, so matching a lane to a flight is an exact comparison. Standard general cargo is the baseline: every flight is assumed to carry it, so it never blocks a route.
+Flights and lanes are both reduced to this list, so matching is an exact comparison. Every flight is assumed to carry standard general cargo, so it never blocks a route.
 
 ### Stage 1: Import the transit table
 
-Code: `ai_workflows/tools/imports/` and `ai_workflows/tools/routing/transit.py`.
+Code: `ai_workflows/tools/imports/`, `ai_workflows/tools/routing/transit.py`.
 
-1. **Upload.** On the Imports page, choose *Transit table* and upload a CSV or Excel file. For a workbook with several sheets, you pick the sheet.
-2. **Column mapping:** which column is origin, destination, transit days, and services.
-   - **Rules first** (`mapping.py`). Each header is normalised (lower case, filler words such as "airport" or "days" removed) and compared with the known names for each field.
-   - **LLM for the rest** (`service.py`, `map_sheet`). Headers the rules can't match are sent to Claude in one call, with up to five sample values from each column. Claude returns a field (or none), a confidence, and a reason for each header.
-   - **Review when unsure.** The import waits on the Imports page for a person to confirm the mapping when:
-     - an LLM mapping is below the confidence threshold (`TRIAGE_MIN_CONFIDENCE`, default 0.85), or
-     - a required field has no column.
-   - The LLM only matches **headers**. It never decides which services a flight offers.
-3. **Row validation** (`validate.py`). Each row is checked.
-   - The services cell is split on `,` `;` `|` `/` or new lines.
-   - Each name is matched to the fixed list with patterns (`services.py`). For example, "hazmat" or "DG" becomes dangerous goods, and "reefer" or "2-8C" becomes temperature controlled.
-   - A row with a service name not on the list is rejected and reported with its row number. Rows are never dropped silently.
-4. **Load into the graph** (`load_transit_table`).
-   - The valid rows are saved as `flight` rows, and the upload's flights are added to the in-memory graph.
-   - The graph is a map from each airport to the flights leaving it.
-   - Routing only ever reads this graph, never the flights table. The graph is rebuilt from the database when the backend starts.
-5. **Several tables at once** (`tools/routing/graph.py`).
-   - Every valid upload is in the graph. For the same origin→destination pair, only the **newest** upload's flights are used.
-   - In **Settings → Transit tables** you can invalidate an upload: its flights leave the graph, and older flights for those pairs come back. Re-validating adds it again.
-   - Routes already chosen don't change. New RFPs and re-plans use the updated graph.
-   - If an RFP reached routing while no valid table was loaded, it pauses at a *Transit table required* checkpoint and continues when one is loaded.
+1. **Upload** a table on **Imports** as *Transit table*: CSV, Excel, a delimited `.txt`, or a table inside a Word (`.docx`) or PDF file (read with `pdfplumber`, no AI). For a workbook or a document with several tables, pick one. The same reader handles emailed RFP and pricing-reply attachments. An RFP with **no table** (a letter, an email body) is read by Claude: you confirm the lanes next to the text (skipped in auto mode when Claude is confident and every lane is complete), and if Claude can't read it, it says why and you enter the lanes. A pricing reply Claude can't read goes to **Pricing review** with the reason.
+2. **Map columns** (origin, destination, transit days, services).
+   - **Rules first** (`mapping.py`): headers are normalised and compared with known names.
+   - **LLM for the rest** (`service.py`, `map_sheet`): unmatched headers go to Claude in one call, with up to five sample values each. Claude returns a field (or none), a confidence, and a reason.
+   - **Review when unsure:** the import waits for a person if a mapping is below `TRIAGE_MIN_CONFIDENCE` (0.85) or a required field has no column.
+   - The LLM only matches **headers**, never which services a flight offers.
+3. **Validate rows** (`validate.py`). The services cell is split on `,` `;` `|` `/` or new lines, and each name is matched with patterns (`services.py`): "hazmat"/"DG" → dangerous goods, "reefer"/"2-8C" → temperature controlled. Unknown service names reject the row, reported by row number. Nothing is dropped silently.
+4. **Load into the graph** (`load_transit_table`). Valid rows are saved as `flight` rows and added to the in-memory graph (airport → outgoing flights). Routing reads only this graph, which is rebuilt from the database on startup.
+5. **Several tables** (`tools/routing/graph.py`). Every valid upload is in the graph; for the same origin→destination pair, the **newest** upload wins.
+   - **Settings → Transit tables:** invalidate an upload to remove its flights (older ones for those pairs come back); re-validate to add it again.
+   - Chosen routes don't change; new RFPs and re-plans use the updated graph.
+   - An RFP that reaches routing with no table loaded pauses at *Transit table required* and continues once one is loaded.
 
 ### Stage 2: Work out what each lane needs
 
-Code: `ai_workflows/nodes/parse_requirements.py` and `ai_workflows/tools/requirements/keywords.py`.
+Code: `ai_workflows/nodes/parse_requirements.py`, `ai_workflows/tools/requirements/keywords.py`.
 
-Each lane of an RFP has an origin, a destination, a maximum transit time in days, and the shipper's free-text note, such as *"please arrange dangerous-goods handling on every leg"*.
+Each lane has an origin, a destination, a maximum transit time, and a free-text note (e.g. *"dangerous-goods handling on every leg"*). The note comes from the table's requirements column. Without one, it is the shipper's whole request: the email body plus any attached `.txt`, `.docx` or `.pdf` (or the text pasted when uploading). That shared text is sent once per batch, and Claude takes only what concerns each lane's origin and destination.
 
-1. **LLM extraction.** Lanes are sent to Claude in batches of 20. For each lane, Claude returns:
-   - the required services, from the fixed list,
-   - notes,
-   - a confidence, and
-   - any ambiguous phrases.
-2. **Keyword cross-check.** Fixed patterns run on the same note. They give their own answer only when every request in the note matches a known phrase and nothing is negated or hedged ("no special handling", "maybe fragile").
-3. **Requirement confirmation checkpoint.** A person confirms a lane's services on the RFP page when:
-   - Claude's confidence is below the threshold,
-   - Claude flags an ambiguous phrase,
-   - Claude returns nothing for the lane, or
-   - the keyword rules and Claude disagree.
-
-   Nothing is guessed.
-
-When this stage is done, each lane has a confirmed list of required services.
+1. **LLM extraction:** lanes go to Claude in batches of 20. For each lane it returns the required services, notes, a confidence, and any ambiguous phrases.
+2. **Keyword cross-check:** fixed patterns read the same note. They only answer when every request matches a known phrase and nothing is negated or hedged ("no special handling", "maybe fragile").
+3. **Requirement confirmation:** a person confirms a lane on the RFP page when Claude's confidence is low, it flags an ambiguous phrase, it returns nothing, or it disagrees with the keyword rules. Nothing is guessed.
 
 ### Stage 3: Find and check every route
 
-Code: `ai_workflows/tools/routing/engine.py` (`route_lane`), called for each lane by `ai_workflows/nodes/plan_routes.py`.
+Code: `ai_workflows/tools/routing/engine.py` (`route_lane`), called per lane from `ai_workflows/nodes/plan_routes.py`.
 
-Settings → Routing controls two things:
-- **Max legs:** default 2, between 1 and 4.
-- **Route priority:** *fewest legs, then shortest time*, or *shortest time, then fewest legs*.
+**Settings → Routing:** **max legs** (default 2, range 1–4) and **route priority** (*fewest legs, then shortest time* or *shortest time, then fewest legs*).
 
 For each lane:
 
-1. **Find all paths** (`enumerate_paths`). A search outward from the origin keeps every path that:
-   - reaches the destination,
-   - never visits the same airport twice, and
-   - has at most *max legs* flights.
+1. **Find paths** (`enumerate_paths`): every path from origin to destination with no repeated airport and at most *max legs* flights.
 2. **Check each path** (`evaluate_path`).
-   - **Time:** the transit days of its legs are added up and compared with the lane's maximum.
-   - **Services:** a service counts as met only if **every leg** offers it. One leg without dangerous-goods handling means the path fails dangerous goods. So "including on connecting flights" is always enforced.
-   - A path is **feasible** when it arrives within the maximum and no required service is unmet.
-3. **Rank and choose.**
-   - All paths are sorted by the route priority, with the path text as a final tie-break so results are repeatable.
-   - The first **feasible** path is selected.
-   - Every path, feasible or not, is saved as a `route` row, so a person can switch to another one later.
-4. **When nothing is feasible.** The lane is marked infeasible, with one of three reasons:
-   - no path exists within the leg limit,
-   - every path is too slow (with the fastest time given), or
-   - paths arrive in time but miss a service (with the missing services named).
+   - **Time:** legs' transit days are summed and compared with the lane's maximum.
+   - **Services:** a service is met only if **every leg** offers it, so "including connecting flights" is always enforced.
+   - **Feasible** = on time and no unmet service.
+3. **Rank and choose:** sort by route priority (path text breaks ties, so results repeat). The first feasible path is selected. Every path is saved as a `route` row so a person can switch later.
+4. **Nothing feasible:** the lane is marked infeasible with the reason (no path within the leg limit, all too slow, or on time but missing a service) and its 3 **nearest misses** (fewest missing services, then fewest days over, then route priority).
 
-   The 3 **nearest misses** are kept: fewest missing services first, then fewest days over the limit, then the route priority.
+Each result and its rule go to the orchestration log and Langfuse.
 
-Each lane's result, and the rule that produced it, is written to the agent orchestration log and to Langfuse.
-
-Example from the mock data, with max legs 2:
+Example from the mock data, max legs 2:
 
 | Lane | Needs | Result |
 |---|---|---|
-| MEX → CDG | Dangerous goods on every leg, ≤ 11 days | Direct flight with DG, 11 days → **routed** |
-| DFW → MEX | High-value security on every leg, ≤ 17 days | DFW → YYZ → MEX, both legs with security, 15 days → **routed** |
-| FRA → MEX | DG **and** oversized on every leg, ≤ 13 days | No path offers both on every leg in time → **infeasible** |
+| MEX → CDG | DG on every leg, ≤ 11 days | Direct flight with DG, 11 days → **routed** |
+| DFW → MEX | High-value security on every leg, ≤ 17 days | DFW → YYZ → MEX, 15 days → **routed** |
+| FRA → MEX | DG **and** oversized on every leg, ≤ 13 days | No path offers both in time → **infeasible** |
 
 ### Stage 4: People review the routes
 
-1. **Lane override checkpoint (only if a lane is infeasible).** For each such lane, a person sees the reason and the nearest misses, then either:
-   - accepts a near-miss route, knowingly missing a service or the deadline, or
-   - declines the lane.
-
-   Lanes left undecided are declined.
-2. **Route plan approval (Checkpoint 1, always).** Every lane is shown with its chosen route, any unmet services, and any decline reasons. The reviewer can:
-   - approve,
-   - switch a lane to another saved route,
-   - decline a lane,
-   - **re-plan** after changing the routing settings, which runs stage 3 again, or
-   - reject the RFP.
-
-   **Auto mode** (Settings → Routing, off by default) skips this checkpoint when every lane was routed by the agent with every requested service and within its maximum transit time. The skip is logged as an `auto_approve` step. Auto mode skips nothing else: uncertain cases (low LLM confidence, a lane with no full route, an unclear price, a new shipper) and every email to the shipper still wait for a person.
-3. **Pricing.** Only routed lanes continue. They get lane references (`RFP-XXXX-L01`, …) and pricing requests go to the pricing team. If no lane is routable, the RFP ends.
-4. **Price checks.** A price per ton must be a number greater than 0.
-   - **From the pricing team:** a 0 or negative price is kept for the audit trail, but marked *unclear* with the error. The lane then goes to pricing review.
-   - **Typed by a person** at pricing review or quote approval: a bad value is refused. The API returns 422 naming the lane, and the form shows the error and blocks submitting.
+1. **Lane override (only for infeasible lanes):** accept a near-miss route (knowingly missing a service or the deadline) or decline the lane. Undecided lanes are declined.
+2. **Route plan approval (Checkpoint 1):** approve, switch a lane's route, decline a lane, **re-plan** after changing routing settings, or reject the RFP.
+   - **Auto mode** (Settings, off by default) skips this checkpoint only when every lane was fully routed by the agent, on time and with every service. The skip is logged as `auto_approve`. Uncertain cases and every email to the shipper still wait for a person.
+3. **Pricing:** routed lanes get references (`RFP-XXXX-L01`, …) and a pricing request goes to the pricing team. With no routable lane, the RFP ends.
+4. **Price checks:** a price per ton must be > 0.
+   - From the pricing team: a bad price is kept for the audit trail but marked *unclear*, and the lane goes to pricing review.
+   - Typed by a person: refused (API 422 naming the lane; the form shows the error).
 
 ## 1. Prerequisites
 
 | Tool | Version | Install (macOS) |
 |---|---|---|
-| [uv](https://docs.astral.sh/uv/) | latest | `brew install uv`, or `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
-| Python | 3.12 (pinned in `.python-version`) | nothing to do: uv downloads it |
+| [uv](https://docs.astral.sh/uv/) | latest | `brew install uv` |
+| Python | 3.12 (`.python-version`) | installed by uv |
 | Docker Desktop | recent | <https://www.docker.com/products/docker-desktop/> |
 | Node.js | 22 (`frontend/.nvmrc`) | `brew install nvm`, then `nvm install 22` |
 | Git | any | `xcode-select --install` |
 
-You also need:
-- Two Yahoo Mail accounts (step 4).
-- An Anthropic API key (step 5).
-- Optionally, a Langfuse Cloud project (step 5). Without one, traces are written to a rolling local log file.
+You also need two mailboxes (section 4) and an Anthropic API key (section 5). Langfuse is optional.
 
 ## 2. Install
 
 ```bash
 git clone <this repo> rfp-response-automation
 cd rfp-response-automation
-
-uv sync                                   # Python 3.12, all workspace packages, dev tools
+uv sync                                   # Python 3.12, workspace packages, dev tools
 (cd frontend && nvm use 22 && npm ci)     # frontend packages
-uv run pre-commit install                 # run the linters automatically before each commit
-cp .env.example .env                      # then fill it in (next step)
+uv run pre-commit install                 # linters before each commit
+cp .env.example .env                      # then fill it in (next section)
 ```
+
+Only Docker is needed for the [quick start](#quick-start); the rest is for local development.
 
 ## 3. Configure `.env`
 
-`.env` is gitignored; never commit it.
+`.env` is gitignored; never commit it. The app starts with an empty `.env`, but it can't do its job without the **required** keys.
 
-| Key | Value |
+**Required**
+
+| Key | What to set | Without it |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Your Anthropic API key (section 5) | Every AI step goes to a person |
+| `APP_EMAIL` | The client's inbox: the app reads and sends from it | No email in or out |
+| `APP_EMAIL_PASSWORD` | That account's **app password** (section 4) | No email in or out |
+| `PRICING_EMAIL` | The pricing team's address: requests go here, and only replies from it are trusted as prices | Pricing can't run |
+
+**Needed for some features**
+
+| Key | When | Default |
+|---|---|---|
+| `PRICING_EMAIL_PASSWORD` | Simulator replies as the pricing team from the real mailbox | empty: simulator injects instead |
+| `DEV_EMAIL_INJECTION` | Simulator injects shipper and other emails. Set `false` outside development. | `true` |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Tracing to Langfuse Cloud | empty: traces go to `logs/traces.log` |
+| `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | Must match your keys' region: `https://cloud.langfuse.com` (EU) or `https://us.cloud.langfuse.com` (US) | EU |
+| `LANGFUSE_PROJECT_ID` | Links each UI step to its trace | empty |
+| `EMAIL_SMTP_*`, `EMAIL_IMAP_*` | Only for a mail domain without a preset (section 10) | from the address |
+
+**Defaults that usually stay as they are**
+
+| Key | Default |
 |---|---|
-| `ANTHROPIC_API_KEY` | Your Anthropic API key (step 5) |
-| `LLM_MODEL` | `claude-sonnet-5-5` by default |
-| `LLM_EFFORT` | `medium` by default (`low` … `max`) |
-| `TRIAGE_MIN_CONFIDENCE` | `0.85` by default. Below it, the LLM's answer goes to a person. |
-| `APP_EMAIL`, `APP_EMAIL_PASSWORD` | The client's inbox: the app sends from and reads this account. The password is a Yahoo **app password**. |
-| `PRICING_EMAIL`, `PRICING_EMAIL_PASSWORD` | The pricing team. The app sends pricing requests to this address. Only the simulator uses the password, to reply as the pricing team. |
-| `DATABASE_URL` | `postgresql+psycopg://rfp:rfp@localhost:5432/rfp` (the Docker database) |
-| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Optional, from Langfuse Cloud. Leave empty to trace to the local log file instead. |
-| `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | `https://cloud.langfuse.com` (EU) or `https://us.cloud.langfuse.com` (US). It must match the region your keys were created in. |
-| `LANGFUSE_PROJECT_ID` | Optional: lets the orchestration panel link each step to its trace |
-| `TRACE_LOG_DIR`, `TRACE_LOG_MAX_MB`, `TRACE_LOG_BACKUPS` | Optional: where the local trace log goes when Langfuse is off (default `logs/`), the size at which it rotates (default 10 MB), and how many rotated files to keep (default 5) |
-| `DEV_EMAIL_INJECTION` | `true` in development: lets the simulator inject inbound emails without a mailbox |
-| `EMAIL_POLL_SECONDS` | How often the app inbox is read (default `30`) |
+| `DATABASE_URL` | `postgresql+psycopg://rfp:rfp@localhost:5432/rfp` (the Docker database; Docker Compose switches it to the `db` container) |
+| `LLM_MODEL` | `claude-sonnet-5-5` |
+| `LLM_EFFORT` | `medium` (`low` … `max`) |
+| `LLM_MAX_TOKENS`, `LLM_MAX_RETRIES`, `LLM_TEMPERATURE` | `8192`, `1`, `0` |
+| `TRIAGE_MIN_CONFIDENCE` | `0.85`: below it, an LLM answer goes to a person |
+| `EMAIL_POLL_SECONDS` | `30` |
+| `TRACE_LOG_DIR`, `TRACE_LOG_MAX_MB`, `TRACE_LOG_BACKUPS` | `logs/`, `10`, `5` |
 
-Shippers are **not** configured anywhere. The app discovers them from mail arriving in `APP_EMAIL`.
+Shippers are **not** configured anywhere; they are discovered from mail arriving in `APP_EMAIL`.
 
 ## 4. Email setup (Yahoo Mail)
 
-The app uses two Yahoo Mail accounts: **app** (the client's inbox) and **pricing** (the pricing team). Yahoo doesn't let other apps sign in with your normal password, so each account needs an **app password**. Do these steps for both accounts:
+Two accounts: **app** (the client's inbox) and **pricing** (the pricing team). Each needs an **app password**, because Yahoo blocks normal passwords for other apps. For each account:
 
-1. **Create the account** at <https://login.yahoo.com/account/create>, for example `acme-rfp-app@yahoo.com`. Skip this if you're reusing one.
-2. **Open Account security** at <https://login.yahoo.com/account/security>.
-3. **Generate an app password.**
-   1. Click **Generate app password** (sometimes labeled *Generate and manage app passwords*).
-   2. Enter a name such as `rfp-app` and click **Generate password**.
-   3. If Yahoo asks you to turn on 2-step verification first, do that, then come back.
-4. **Copy the password.** It is 16 letters, and Yahoo shows it only once. Spaces are fine; the app removes them.
-5. **Nothing else to switch on.** Yahoo Mail allows IMAP and SMTP access by default.
-6. **Put the addresses and passwords in `.env`:**
+1. Create it at <https://login.yahoo.com/account/create> (or reuse one).
+2. Open <https://login.yahoo.com/account/security> → **Generate app password**, name it (e.g. `rfp-app`), and generate. Turn on 2-step verification first if asked.
+3. Copy the 16-letter password (shown once; spaces are fine).
+4. Add both accounts to `.env`:
 
    ```dotenv
    APP_EMAIL=acme-rfp-app@yahoo.com
@@ -274,206 +288,169 @@ The app uses two Yahoo Mail accounts: **app** (the client's inbox) and **pricing
    PRICING_EMAIL_PASSWORD=qrstuvwxyzabcdef
    ```
 
-7. **Run the round-trip check.** The app account emails the pricing account, the pricing account replies, and the app reads the reply:
+5. Check the round trip (app → pricing → reply read by the app):
 
    ```bash
    uv run python -m scripts.simulator.roundtrip
    ```
 
-   - It prints the mail servers picked for each address, then `PASSED` when the reply is threaded and carries the reference code.
-   - It warns if a message landed in the spam folder. Yahoo shows this folder as **Spam**; over IMAP it is called `Bulk`. If that happens, open the account in Yahoo Mail, mark the message **Not spam**, and run the check again. New accounts often start out in spam.
+   It prints the servers used, then `PASSED`. If it warns about spam (Yahoo's **Spam** folder, `Bulk` over IMAP), mark the message **Not spam** and run it again.
 
-The Yahoo servers are already set in `ai_workflows/integrations/email/config.py`:
-- SMTP: `smtp.mail.yahoo.com`, port 465, SSL.
-- IMAP: `imap.mail.yahoo.com`, port 993.
+IMAP and SMTP are on by default in Yahoo. Other providers work the same way ([section 10](#10-switching-email-provider)).
 
 ## 5. Anthropic and Langfuse
 
-**Anthropic** (required for the AI steps):
-1. Sign in at <https://console.anthropic.com>, open **API keys**, and create a key.
-2. Put it in `ANTHROPIC_API_KEY`.
+**Anthropic (required):** at <https://console.anthropic.com> → **API keys**, create a key and put it in `ANTHROPIC_API_KEY`.
 
-Without a key the app still runs, but every AI step goes to a person instead of being guessed.
+**Langfuse Cloud (optional):**
+1. Create a project at <https://cloud.langfuse.com>.
+2. **Project settings → API keys:** create a key pair and copy it into `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`.
+3. Set `LANGFUSE_HOST` to your project's region (EU keys only work on `cloud.langfuse.com`, US keys on `us.cloud.langfuse.com`).
+4. Optional: copy the project ID from the URL (`…/project/<id>/…`) into `LANGFUSE_PROJECT_ID`.
 
-**Langfuse Cloud** (optional tracing). If you skip this, the app runs normally and writes every trace to a rolling local log instead (see below).
-1. Sign up at <https://cloud.langfuse.com> and create a project.
-2. In **Project settings → API keys**, create a key pair.
-3. Copy the keys into `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`.
-4. Set `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`, the name Langfuse's own snippet uses) to your project's region. EU keys only work on `cloud.langfuse.com`, US keys only on `us.cloud.langfuse.com`.
+The backend checks the keys on startup; if they fail, `GET /api/config` (`tracing_error`) and the backend log say why.
 
-On startup the backend checks the keys against that host. If the check fails (wrong keys, wrong region), the backend log and `GET /api/config` (`tracing_error`) give the reason. The app uses Langfuse SDK 5 (OpenTelemetry-based), which is required by Langfuse Cloud since its older ingestion API was retired.
-5. Optional: copy the project ID from the project URL (`…/project/<id>/…`) into `LANGFUSE_PROJECT_ID`, so the UI can link to traces.
+**Without Langfuse,** every trace is written as a JSON line to `logs/traces.log` (rotating at 10 MB, 5 backups). Lines carry `trace_id` (as shown in the orchestration panel) and `session_id` (the RFP reference):
 
-**Local trace log (when the Langfuse keys are empty).**
-- Every trace, span, and LLM call is written as one JSON line to `logs/traces.log`.
-- The file rotates at `TRACE_LOG_MAX_MB` (10 MB by default), keeping `traces.log.1` … `traces.log.5`.
-- Each line has `ts`, `kind` (`trace`, `span`, `generation`, `trace_end`), `trace_id`, `session_id` (the RFP reference), `name`, and the step's input, output, and metadata.
-- The trace ID is the same one shown on each step in the orchestration panel. To find one run:
+```bash
+grep '"session_id": "RFP-7K2M"' logs/traces.log | jq .
+```
 
-  ```bash
-  grep '"session_id": "RFP-7K2M"' logs/traces.log | jq .
-  ```
-
-- If Langfuse keys are set but Langfuse can't be reached, that run is written to the same file instead.
-- The `logs/` folder is gitignored, and in Docker it is mounted from the repo.
+A run that can't reach Langfuse is written there too.
 
 ## 6. Run the app
 
-### Option A: local processes (recommended for development)
-
-Use three terminals, each started at the repo root:
-
-```bash
-# 1. Database
-docker compose up -d db
-
-# 2. Backend API on http://localhost:8000 (interactive docs at /docs). Creates the tables on startup.
-uv run uvicorn backend.app.main:app --reload
-
-# 3. Frontend on http://localhost:5173
-cd frontend && nvm use 22 && npm run dev
-```
-
-Open <http://localhost:5173>.
-- The Vite dev server forwards `/api`, including WebSockets, to the backend on :8000. Set `BACKEND_URL` to point it elsewhere.
-- The status bar at the bottom shows:
-  - whether Claude is configured
-  - the email poller's state (hover to see the provider)
-  - the number of flights loaded
-  - where traces go (`Tracing: Langfuse` or `Tracing: local log`; hover for the file)
-  - the confidence threshold
-
-### Option B: everything in Docker
+**Option A: Docker only**
 
 ```bash
 docker compose up --build     # db, backend on :8000, UI on http://localhost:5173 (nginx)
 ```
 
-The backend container reads the same `.env`. Its database URL is switched to the `db` container automatically.
+**Option B: local processes, for development (hot reload)**
 
-### Stop and reset
+Three terminals at the repo root:
 
 ```bash
-docker compose down                                  # stop containers (data stays in a volume)
-uv run python -m backend.app.manage reset-db         # delete ALL app data and recreate tables (no migrations yet)
+docker compose up -d db                              # 1. database
+uv run uvicorn backend.app.main:app --reload         # 2. API on :8000 (docs at /docs); creates tables
+cd frontend && nvm use 22 && npm run dev             # 3. UI on http://localhost:5173
+```
+
+The dev server forwards `/api` (including WebSockets) to :8000; set `BACKEND_URL` to change that.
+
+**Check it's working:** open <http://localhost:5173>. The status bar at the bottom shows whether Claude is configured, the email poller's state, flights loaded, where traces go, and the confidence threshold.
+
+**Stop and reset**
+
+```bash
+docker compose down                                  # stop (data stays in a volume)
+uv run python -m backend.app.manage reset-db         # delete ALL app data and recreate tables
 ```
 
 ## 7. First run walkthrough
 
-1. **Load the transit table.**
-   1. On **Imports**, upload `data/Air_Freight_RFP_Mock_Data.xlsx` as *Transit table (flights)*.
-   2. Pick the *Transit Table* sheet, and confirm the column mapping if asked.
+1. **Load the transit table:** on **Imports**, upload `data/Air_Freight_RFP_Mock_Data.xlsx` as *Transit table*, pick the *Transit Table* sheet, and confirm the mapping if asked. The status bar shows the flight count.
+2. **Start an RFP**, any of:
+   - email the sample sheet to `APP_EMAIL` from a mailbox you own,
+   - `uv run python -m scripts.simulator run shipper/new_rfp`,
+   - upload an RFP sheet on **Imports** → *Start an RFP from this file* (paste the shipper's request text if the sheet has no requirements column).
+3. **Work the checkpoints.** Each shows as an amber **Needs you** card on the RFP page, in this order: new sender review → column mapping → requirement confirmation → infeasible lanes → **Checkpoint 1** (route plan) → pricing review → **Checkpoint 2** (quote) → clarification / answer emails → kickoff approval.
+4. **Price the lanes:** reply from the pricing mailbox, run a `pricing/` scenario, or click **🧪 Simulate pricing reply** (dev only). For missing lanes, **Send follow-up** or enter prices by hand.
+5. **Send the quote** at Checkpoint 2. A code check compares the draft with the stored lane facts and lists any lane whose reference, route, price or unmet services are missing (a warning; you can still approve). Then reply as the shipper (from the RFP's mailbox, or `shipper/accept`). On acceptance, the proposal (quoted and declined lanes) is stored and a kickoff invite (`.ics`) waits for approval.
+6. **Follow progress** in the **Workflow progress** card: stages coloured by status (green done, blue running, amber needs you, violet waiting for email, red failed, grey stopped). **Show full flowchart** draws every node, with the taken path solid and the end state labelled. Click a stage for its steps, errors (**Retry**), checkpoint form, and emails.
+7. **Watch the agents** in the **Agent orchestration** panel on the right: each step's source, reasoning, evidence, and confidence. **⌄** collapses it to a bar; **⤢** opens the full page.
+8. **Check the Inbox:** every email with its label and reasoning. Label *Needs review* emails by hand, or **↻ Reprocess** a reply that was misread.
 
-   Once mapped, the flights are added to the in-memory routing graph (the status bar shows the count). Routing waits until a transit table is loaded, and any RFP that was waiting continues. Later uploads are added to the earlier ones (for the same airport pair, the newest file wins). To stop using a file, invalidate it under **Settings → Transit tables**; you can re-validate it later.
-2. **Start an RFP.** Use any one of these:
-   - **Real email:** send the sample sheet as an attachment to `APP_EMAIL` from any mailbox you own. It appears within `EMAIL_POLL_SECONDS`.
-   - **Simulator:** `uv run python -m scripts.simulator run shipper/new_rfp`
-   - **Upload:** on **Imports**, upload an RFP sheet and click *Start an RFP from this file*.
-3. **Work the checkpoints.** Wherever the run needs a person, the RFP page shows an amber **Needs you** card with the form for that step. The sidebar and status bar count everything waiting on you. In order, the steps are:
-   - new sender review
-   - column mapping
-   - requirement confirmation
-   - infeasible lanes
-   - **Checkpoint 1** (route plan)
-   - pricing review
-   - **Checkpoint 2** (quote)
-   - clarification or answer emails
-   - kickoff approval
-4. **Price the lanes.** After Checkpoint 1, the app emails the pricing team.
-   - Reply from the pricing mailbox, or run `uv run python -m scripts.simulator run pricing/with_reference`.
-   - For missing lanes, click **Send follow-up** or enter the prices by hand.
-5. **Send the quote and get a decision.**
-   1. Approve the quote at Checkpoint 2.
-   2. Reply to the quote as the shipper: from the mailbox that sent the RFP, or with `uv run python -m scripts.simulator run shipper/accept`.
-
-   On acceptance, the proposal is stored and a kickoff invite (`.ics`) is drafted for approval.
-6. **Follow the RFP's progress.** The **Workflow progress** card at the top of each RFP page shows the run as stages (each with a coloured header and a status tag): Intake → Shipper review → Requirements → Route planning → Route approval → Pricing → Quote & send → Shipper decision → Kickoff.
-   - Green is done, blue (pulsing) is running, amber **Needs you** is a blocker for a person, violet is waiting for an email reply, red is a failure, and grey means stopped or not reached.
-   - Loops show as counters, such as `↻ 2 follow-ups` on Pricing.
-   - Tick **Show full flowchart** for the branching graph of every node. It starts at the shipper's email, and the path the run took is drawn solid. Zoom and pan as needed.
-   - Click **Intake** (or the flowchart's first box) to read the shipper's original email.
-   - **Decisions so far**, near the bottom of the page, is a trail (o──o──o) of every decision made, ending in who decides next: you, the pricing team, the shipper, or the agent.
-   - Click any stage (or flowchart node) to open its drawer: summary and timings, the error and a **Retry** button if it failed, the checkpoint form if it is waiting on you, and that stage's agent steps with their reasoning.
-7. **Watch the agents.** The **Agent orchestration** panel on the right shows every step live: the source it used, its reasoning and evidence, and its confidence against the threshold. Click a lane to filter to it.
-   - **⌄** collapses it to a thin bar at the bottom: the latest step, `⚑N` threads waiting for a person, and how long ago. Click the bar to expand it again. The choice is remembered.
-   - **⤢** opens the full Orchestration page with more filters.
-8. **Check the Inbox.** It shows every email with its label and reasoning. Label and link the *Needs review* emails by hand there.
-
-Sending email needs the app mailbox (step 4). Without it, a run pauses with an error at its first outgoing email, and the UI warns you before you approve a step that sends email.
+Sending needs the app mailbox. Without it, a run pauses with an error at its first outgoing email.
 
 ## 8. Simulator
 
-The simulator plays the pricing team, shippers, and other senders (Design.md §8.8).
-- Scenarios live in `scripts/simulator/scenarios/`. The pricing team's replies are in their own `pricing/` folder.
-- The backend must be running, because reference codes and prices are filled in from its data.
+> **Sample files and a step-by-step test guide** (RFPs as Excel, Word and PDF tables, written requests, price replies, shipper replies): [data/samples/README.md](data/samples/README.md).
+
+The simulator plays the pricing team, shippers, and other senders. Scenarios are in `scripts/simulator/scenarios/{pricing,shipper,other,suites}/`. The backend must be running: reference codes and prices are filled in from its data.
 
 ```bash
-uv run python -m scripts.simulator list                                  # all scenarios and suites
-uv run python -m scripts.simulator run shipper/new_rfp                   # a new RFP from a test shipper
-uv run python -m scripts.simulator run pricing/missing_lane              # latest RFP awaiting pricing
-uv run python -m scripts.simulator run pricing/with_reference --rfp RFP-7K2M
-uv run python -m scripts.simulator run shipper/accept                    # latest RFP awaiting the shipper
-uv run python -m scripts.simulator run suites/several_rfps
-uv run python -m scripts.simulator run other/rfp_spf_fail --via inject   # SPF failure can only be injected
+uv run python -m scripts.simulator list                                  # all scenarios
+uv run python -m scripts.simulator run shipper/new_rfp                   # run one
+uv run python -m scripts.simulator run pricing/with_reference --rfp RFP-7K2M   # target an RFP
 uv run python -m scripts.simulator run pricing/unusual_unit --dry-run    # print, don't send
 ```
 
-How each kind of scenario is sent:
-- **Pricing scenarios:**
-  - With `PRICING_EMAIL_PASSWORD` set, they are sent from the pricing mailbox (`--via email`, or the default `--via auto`). The app picks them up on its next poll.
-  - Without the password, they are injected.
-  - Either way, `PRICING_EMAIL` must be set, because pricing replies are only trusted from that address.
-- **Shipper and other scenarios:**
-  - They are always injected through the backend's dev-only `POST /dev/inject-email`, which needs `DEV_EMAIL_INJECTION=true`.
-  - They have no mailbox in `.env`, because the app discovers shippers from its inbox.
-  - A shipper reply is injected from the address the RFP came from, so it links to the proposal.
-- **Testing a real shipper:** email an RFP sheet to the app inbox from any account you own, then reply to the quote from that same account.
+<details>
+<summary><b>Test the full flow with the simulator (step by step)</b></summary>
 
-**Adding a scenario:**
-1. Copy a scenario file in the right folder.
-2. Keep its layout:
-   - header lines: `description`, `from`, `subject`, `needs`, and optionally `attachment`, `address`, `spf`/`dkim`/`dmarc`/`spam`
-   - `attachment` options:
-     - `rfp_sample rows=8,15,22` takes rows from the mock RFP sheet, as a range (`1-5`), a list, or both.
-     - `rfp_custom preset=unclear_airports` builds lanes the mock data doesn't have (see `CUSTOM_RFPS` in `scripts/simulator/attachments.py`).
-   - `address` options:
-     - `unknown`: a new made-up sender.
-     - `colleague`: another address at the test shipper's company domain.
-   - a `---` line
-   - the body
+<br />
+
+Start the app ([section 6](#6-run-the-app)) and load the transit table ([section 7](#7-first-run-walkthrough), step 1). Each scenario targets the latest RFP waiting for it, unless you pass `--rfp`.
+
+| Step | Run | Then, in the UI |
+|---|---|---|
+| 1. New RFP | `run shipper/new_rfp` | Inbox shows it as *RFP*; approve the new sender on the RFP page |
+| 2. Route plan | — | Confirm any requirements, then approve **Checkpoint 1** |
+| 3. Prices | `run pricing/with_reference` | Lanes get prices; approve pricing review if one appears |
+| 4. Quote | — | Approve **Checkpoint 2**; the quote is "sent" |
+| 5. Decision | `run shipper/accept` | Proposal accepted; approve the kickoff invite |
+
+The RFP's flowchart should now end in **✓ Accepted by …**.
+
+**Edge cases to try** (start each from a fresh RFP):
+
+| Scenario | What it checks |
+|---|---|
+| `pricing/missing_lane` | One lane unpriced → follow-up or manual price |
+| `pricing/no_reference` | Prices matched to lanes by airports |
+| `pricing/unusual_unit` | Price per kg → marked unclear, sent to pricing review |
+| `shipper/reject_with_reason`, `shipper/reject_no_reason` | Rejection, reason stored or null |
+| `shipper/question`, `shipper/no_reference`, `shipper/accept_conditional` | Answer / clarification emails for approval |
+| `shipper/rfp_none_feasible`, `rfp_all_feasible`, `rfp_hedged_requirements`, `rfp_unclear_airports` | Routing and requirement checkpoints |
+| `shipper/rfp_colleague_address`, `other/new_rfp_unknown_sender` | Sender matching and review |
+| `other/marketing`, `other/rfp_spf_fail --via inject` | Triage: ignored, or held for review |
+| `suites/several_rfps` | Several RFPs at once |
+
+</details>
+
+<details>
+<summary><b>How scenarios are sent, and adding your own</b></summary>
+
+<br />
+
+- **Pricing scenarios** are sent from the pricing mailbox when `PRICING_EMAIL_PASSWORD` is set (`--via email`, or the default `--via auto`), otherwise injected. `PRICING_EMAIL` must be set either way.
+- **Shipper and other scenarios** are always injected through the dev-only `POST /dev/inject-email` (needs `DEV_EMAIL_INJECTION=true`). A shipper reply is injected from the RFP's sender address, so it links to the proposal.
+- **A real shipper:** email an RFP sheet to the app inbox from any account you own, then reply to the quote from that account.
+
+**Adding a scenario:** copy a file in the right folder and keep its layout:
+- header lines: `description`, `from`, `subject`, `needs`, and optionally `attachment`, `address`, `spf`/`dkim`/`dmarc`/`spam`
+  - `attachment`: `rfp_sample rows=8,15,22` (rows of the mock sheet; ranges like `1-5` work) or `rfp_custom preset=unclear_airports` (see `CUSTOM_RFPS` in `scripts/simulator/attachments.py`)
+  - `address`: `unknown` (a new sender) or `colleague` (another address at the shipper's domain)
+- a `---` line, then the body.
 
 Placeholders such as `{{rfp_ref}}`, `{{proposal_ref}}`, `{{lane_prices}}`, and `{{lane_prices_missing_last}}` are filled in from the running app.
+
+</details>
 
 ## 9. Tests, linting, and CI
 
 ```bash
-uv run pytest                                   # Python tests (SQLite, fake Claude, fake mailbox; no network)
-cd frontend && npm test                         # frontend unit tests
-cd frontend && npm run build                    # type check + production build
+uv run pytest                     # Python tests (SQLite, fake Claude, fake mailbox; no network)
+cd frontend && npm test           # frontend unit tests
+cd frontend && npm run build      # type check + production build
 ```
 
-**Linters run automatically before every commit**, through [pre-commit](https://pre-commit.com) (installed in step 2). They check staged files and fix what they can:
+**pre-commit** runs on staged files before each commit and fixes what it can (if it changes a file, review and stage it again). Run all hooks with `uv run pre-commit run --all-files`.
 
 | Language | Tools |
 |---|---|
-| Python (`models/`, `ai_workflows/`, `backend/`, `scripts/`) | ruff (lint + format), mypy (types) |
-| TypeScript / React (`frontend/`) | Prettier, ESLint (typescript-eslint, react-hooks), tsc |
-| Everything | trailing whitespace, end of file, YAML/TOML/JSON syntax, merge markers, large files, private keys |
+| Python | ruff (lint + format), mypy |
+| TypeScript / React | Prettier, ESLint, tsc (needs Node 22) |
+| Everything | whitespace, YAML/TOML/JSON syntax, merge markers, large files, private keys |
 
-- If a hook fixes a file, the commit stops so you can review the change and stage it again.
-- To run every hook by hand: `uv run pre-commit run --all-files`.
-- The frontend hooks need Node 22. If your default Node is older, they switch to 22 through nvm.
-
-**CI** (`.github/workflows/ci.yml`) runs on every push and pull request to `main`, in three jobs:
-1. the pre-commit hooks on all files
-2. the Python tests
-3. the frontend type check, lint, format check, tests, and build
+**CI** (`.github/workflows/ci.yml`), on every push and pull request to `main`: pre-commit on all files, Python tests, and the frontend checks and build.
 
 ## 10. Switching email provider
 
-There is no provider setting: the app picks each account's mail servers from its email address. Provider details live in one file, `ai_workflows/integrations/email/config.py`, and the rest of the app uses plain SMTP and IMAP.
+There is no provider setting: servers are picked from each address. Provider details live only in `ai_workflows/integrations/email/config.py`.
 
-| Address domain | Servers used |
+| Address domain | Servers |
 |---|---|
 | `yahoo.*`, `ymail.com`, `rocketmail.com` | Yahoo Mail |
 | `gmail.com`, `googlemail.com` | Gmail |
@@ -482,44 +459,72 @@ There is no provider setting: the app picks each account's mail servers from its
 | `zoho.com`, `zohomail.com` | Zoho Mail |
 | `fastmail.com`, `fastmail.fm` | Fastmail |
 
-To switch provider:
-1. Put the new accounts' addresses and app passwords in `APP_EMAIL`, `APP_EMAIL_PASSWORD`, `PRICING_EMAIL`, and `PRICING_EMAIL_PASSWORD`. The two accounts may even be on different providers.
-2. Restart the backend.
-3. Run `uv run python -m scripts.simulator.roundtrip`.
+**To switch:** put the new addresses and app passwords in `.env` (the two accounts may use different providers), restart the backend, and run `uv run python -m scripts.simulator.roundtrip`.
 
-For any other domain, such as a company domain, add the servers to `.env`:
+**Any other domain** (e.g. a company domain): add its servers to `.env`. They apply to both accounts and override presets.
 
 ```dotenv
 EMAIL_SMTP_HOST=smtp.example.com
 EMAIL_SMTP_PORT=465
-EMAIL_SMTP_SECURITY=ssl        # ssl (usually port 465) or starttls (usually port 587)
+EMAIL_SMTP_SECURITY=ssl        # ssl (usually 465) or starttls (usually 587)
 EMAIL_IMAP_HOST=imap.example.com
 EMAIL_IMAP_PORT=993
-# EMAIL_SPAM_FOLDER=Junk       # optional; normally found from the server's \Junk folder flag
+# EMAIL_SPAM_FOLDER=Junk       # normally detected automatically
 ```
 
-- When set, these values apply to both accounts and win over the preset. For example, `EMAIL_SMTP_PORT=587` with `EMAIL_SMTP_SECURITY=starttls` changes how Yahoo mail is sent.
-- To support a new domain permanently, add it to `PRESETS` and `DOMAINS` (or `FIRST_LABELS`) in `config.py`.
-- Providers that allow only OAuth logins, such as Outlook.com and Microsoft 365, would need a token flow that isn't built yet (Design.md §8.9).
+To support a domain permanently, add it to `PRESETS` and `DOMAINS` in `config.py`. OAuth-only providers (Outlook.com, Microsoft 365) aren't supported yet.
 
 ## 11. Troubleshooting
 
+<details>
+<summary><b>Common problems and fixes</b></summary>
+
+<br />
+
 | Symptom | Fix |
 |---|---|
-| `Yahoo Mail rejected the login` | Use an **app password**, not your normal password. Generate a new one if it was revoked. |
-| Status bar shows `Email poller: disabled` | `APP_EMAIL` or `APP_EMAIL_PASSWORD` is empty, or its domain has no preset and no `EMAIL_SMTP_HOST`/`EMAIL_IMAP_HOST` (hover for the reason). Fix `.env`, then restart the backend. |
-| Status bar shows `Email poller: stopped` | The mail server refused the connection. The red step in the orchestration panel has the message. Fix the cause, then restart the backend. |
-| A run stopped at a step that sends email | The app mailbox isn't configured, or sending failed. Fix it, then click **Retry** on the RFP page. |
-| Emails land in spam | Common for new accounts. Mark them **Not spam** in Yahoo Mail; the round-trip check reports it. |
-| Every AI step goes to a person | `ANTHROPIC_API_KEY` is missing or invalid; the status bar says `No ANTHROPIC_API_KEY`. |
-| Database errors such as `relation … does not exist` after pulling | `uv run python -m backend.app.manage reset-db` |
-| No traces in Langfuse | The keys were refused (usually a region mismatch: keys made on `us.cloud.langfuse.com` need `LANGFUSE_HOST=https://us.cloud.langfuse.com`) or are empty. `GET /api/config` shows `tracing` and `tracing_error`, and the backend log says why. Traces then go to `logs/traces.log`; nothing else is affected. |
-| ESLint crashes in the commit hook | Node is older than 22: run `nvm install 22`. |
-| Simulator says `Can't reach the backend` | Start the backend first (section 6). |
+| `Yahoo Mail rejected the login` | Use an **app password**, not your normal one. Generate a new one if it was revoked. |
+| Status bar: `Email poller: disabled` | `APP_EMAIL` / `APP_EMAIL_PASSWORD` empty, or the domain has no preset and no `EMAIL_*_HOST` (hover for the reason). Fix `.env`, restart the backend. |
+| Status bar: `Email poller: stopped` | The mail server refused the connection; the red step in the orchestration panel has the message. Fix it, restart the backend. |
+| A run stopped at a step that sends email | Mailbox not configured or sending failed. Fix it, then **Retry** on the RFP page. |
+| Emails land in spam | Common for new accounts. Mark them **Not spam**; the round-trip check reports it. |
+| Every AI step goes to a person | `ANTHROPIC_API_KEY` missing or invalid (status bar: `No ANTHROPIC_API_KEY`). |
+| A reply was misread (e.g. reference typed as `PRP - 3DP4`) | Open it in the Inbox and click **↻ Reprocess email**. If it's greyed out, the ⓘ says why. |
+| `relation … does not exist` after pulling | `uv run python -m backend.app.manage reset-db` |
+| No traces in Langfuse | Keys empty or refused, usually a region mismatch (US keys need `LANGFUSE_HOST=https://us.cloud.langfuse.com`). `GET /api/config` shows `tracing_error`. Traces go to `logs/traces.log` meanwhile. |
+| ESLint crashes in the commit hook | Node older than 22: `nvm install 22`. |
+| Simulator: `Can't reach the backend` | Start the backend first ([section 6](#6-run-the-app)). |
+
+</details>
+
+## Assumptions
+
+1. **One currency and unit.** Prices are per metric ton, in USD unless stated. A price must be a number above 0. Per-kg, ranges, conditional, or missing prices are marked *unclear* and never converted or guessed.
+2. **Flights are routes, not schedules.** A route's transit time is the sum of its legs' transit days, with no waiting time for connections, dates, or capacity limits. Routes never revisit an airport, and have at most **2 legs** by default (changeable in Settings).
+3. **Route choice is fixed rules, not AI.** A lane is routable only if the total time is within its maximum **and every requested service is offered on every leg**. Among those routes the app picks the **fewest legs, then the shortest time** (the other order can be set in Settings). *Lowest cost* is off because no cost data exists. When several transit tables cover the same airport pair, the newest upload wins.
+4. **Six fixed services.** Requirements and flight services both map to the 6 services in `models/domain/enums.py`. *Standard general cargo* is assumed on every flight, so it never blocks a route. Wording that doesn't map clearly (e.g. "keep cool if possible") is never guessed: a person confirms it.
+5. **The AI reads text; it never decides alone when unsure.** Claude is used only for reading: email triage, column names it can't match, requirements, lanes from text with no table, price replies, shipper replies, and drafting emails. Any result below the **0.85 confidence** threshold, or one Claude flags as ambiguous or can't parse, goes to a person.
+6. **People approve everything that leaves the building.** Nothing is sent to a shipper without a human approving it: quote, clarification, answer, or kickoff invite. Other required stops:
+   - a new sender;
+   - lanes with no feasible route (decline, or pick a partial route);
+   - the route plan (Checkpoint 1), unless auto mode is on and every lane routed cleanly;
+   - missing or unclear prices.
+
+   A quote whose text doesn't match the stored lane facts gets a warning, but can still be approved.
+7. **References tie emails together.** Each RFP, lane, and proposal gets a code (`RFP-XXXX`, `RFP-XXXX-L01`, `PRP-XXXX`). Replies are matched by these codes, or by airports when a pricing reply has none. A shipper's decision is only trusted from that RFP's sender, and prices only from the single `PRICING_EMAIL` address. Anything else goes to Inbox review.
+8. **Pricing replies can be partial or repeated.** For each lane, the latest price wins. Lanes still missing get up to **2 follow-ups**, then a person enters the price or declines the lane. The pricing team's replies are mocked: the simulator, the *Simulate pricing reply* button, or `send.py`.
+9. **The quote covers every requested lane.** Lanes that can't be served appear as *declined*, with their reason, and only quoted lanes are counted as accepted. A shipper's acceptance covers the whole proposal; a conditional or unclear reply gets a clarification email instead of a guess.
+10. **Kickoff and storage.** On acceptance the proposal, lanes, and kickoff are saved to Postgres in one transaction. The kickoff is the time the shipper proposed, or by default **2 days after acceptance at 10:00 UTC**. It is sent as an `.ics` invite after a person approves it.
+
+## Future scope
+
+1. **Fixed reply format for the pricing team:** a set email template for approved prices, so replies are read by rules instead of the LLM.
+2. **Better email templates:** HTML emails with lane and price tables, for quotes, pricing requests, and follow-ups.
+3. **Microsoft 365 / Outlook support:** OAuth sign-in for providers that don't allow app passwords.
+4. **Database migrations** (Alembic), so upgrades keep data instead of needing `reset-db`.
+5. **User accounts and roles:** real sign-in, with approvals limited by role instead of a chosen reviewer name.
+6. **Price Team** trusted list of emails for users in price team (currently, it is just one)
 
 ## License
 
-AirQuote is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md).
-
-- You may use, copy, and change it for noncommercial purposes: personal use, study, research, and use by charities, schools, and public bodies.
-- **Commercial use is not permitted.** For a commercial license, contact the owner, arpniksingh.
+[PolyForm Noncommercial License 1.0.0](LICENSE.md): free for noncommercial use (personal, study, research, charities, schools, public bodies). **Commercial use is not permitted**; for a commercial license, contact the owner, arpniksingh.

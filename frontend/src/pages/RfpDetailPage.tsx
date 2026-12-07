@@ -13,6 +13,7 @@ import {
   ErrorBox,
   Field,
   HumanActionBanner,
+  InfoTip,
   inputCls,
   Loading,
   StatusBadge,
@@ -173,9 +174,36 @@ function PricingWait({ d }: { d: RfpDetail }) {
           >
             Enter prices myself
           </Button>
+          <SimulatePricingReply rfpRef={d.rfp.rfp_ref} />
         </div>
       </div>
     </Card>
+  );
+}
+
+/** Dev / demo only (DEV_EMAIL_INJECTION=true): play the pricing team and price every lane still open. */
+function SimulatePricingReply({ rfpRef }: { rfpRef: string }) {
+  const qc = useQueryClient();
+  const config = useQuery({ queryKey: ['config'], queryFn: api.config });
+  const m = useMutation({
+    mutationFn: () => api.simulatePricingReply(rfpRef),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['rfp', rfpRef] }),
+  });
+  if (!config.data?.dev_email_injection) return null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <Button busy={m.isPending} disabled={m.isSuccess} onClick={() => m.mutate()}>
+        🧪 Simulate pricing reply
+      </Button>
+      <InfoTip label="About simulated pricing replies">
+        Demo only. Plays the pricing team: replies with a made-up price per ton for every lane still missing
+        or unclear, naming the special services each price includes. Sent from the pricing mailbox when its
+        password is set (read on the next poll), otherwise injected straight into the app. Hidden when
+        DEV_EMAIL_INJECTION=false.
+      </InfoTip>
+      {m.data && <span className="text-xs text-emerald-700">{m.data.message}</span>}
+      {m.error && <ErrorBox error={m.error} />}
+    </span>
   );
 }
 
@@ -405,6 +433,7 @@ function ProposalCard({ rfpRef, p }: { rfpRef: string; p: Proposal }) {
                   </td>
                   <td className="font-mono">{l.route ?? '—'}</td>
                   <td>
+                    {l.decline_reason && <span className="text-red-700">Declined: {l.decline_reason}</span>}
                     {l.services_fulfilled.map(serviceLabel).join(', ')}
                     {l.services_not_fulfilled.length > 0 && (
                       <span className="text-red-700">

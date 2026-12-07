@@ -155,10 +155,13 @@ function UploadCard() {
             options={DATASETS.map((d) => ({ value: d.value, label: d.label }))}
           />
         </Field>
-        <Field label="File" hint="CSV or Excel. For a workbook with several sheets you'll pick one next.">
+        <Field
+          label="File"
+          hint="A table as CSV, Excel, Word (.docx), PDF, or delimited .txt. With several sheets or tables you'll pick one next. For RFP lanes, a file with no table (e.g. a letter) is read by Claude and you confirm the lanes."
+        >
           <input
             type="file"
-            accept=".csv,.xlsx,.xlsm,.xls"
+            accept=".csv,.txt,.xlsx,.xlsm,.xls,.docx,.pdf"
             className="block w-full text-sm file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-sm"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
           />
@@ -185,9 +188,26 @@ function ImportDetail({ id }: { id: number }) {
   return (
     <div className="space-y-4">
       {j.status === 'needs_sheet' && <HumanActionBanner title="Pick the sheet that holds the table" />}
-      {j.status === 'needs_mapping_review' && (
-        <HumanActionBanner title="Confirm or correct the column mapping">
-          Some columns were matched with low confidence, or a required field is missing.
+      {j.status === 'needs_mapping_review' && j.source_text != null && (
+        <HumanActionBanner
+          title={
+            j.extraction?.cannot_parse
+              ? 'Claude could not read the lanes: enter them'
+              : 'Check the lanes Claude read'
+          }
+        >
+          {j.extraction?.cannot_parse
+            ? "This file has no table and Claude couldn't find lanes in its text. Enter them from the text below, or reject the file."
+            : 'This file has no table, so Claude read the lanes from its text. Compare them with the text, fix or fill in anything missing, then confirm.'}
+        </HumanActionBanner>
+      )}
+      {j.status === 'needs_mapping_review' && j.source_text == null && (
+        <HumanActionBanner
+          title={j.headers.length ? 'Confirm or correct the column mapping' : 'No table found in this file'}
+        >
+          {j.headers.length
+            ? 'Some columns were matched with low confidence, or a required field is missing.'
+            : 'There are no columns to map. Reject the file below and upload a table instead.'}
         </HumanActionBanner>
       )}
       <Card
@@ -209,13 +229,16 @@ function ImportDetail({ id }: { id: number }) {
           {j.sheet_name && ` · sheet "${j.sheet_name}"`} · {j.valid_row_count} of {j.row_count} rows valid
           {j.flights_loaded != null && ` · ${j.flights_loaded} flights added to the routing graph`}
         </div>
-        {j.status === 'needs_sheet' ? (
+        {j.source_text != null ? (
+          <TextLanes key={j.status} job={j} />
+        ) : j.status === 'needs_sheet' ? (
           <SheetChooser job={j} />
         ) : (
           j.headers.length > 0 && <MappingEditor key={j.status + j.sheet_name} job={j} />
         )}
+        {j.status === 'needs_mapping_review' && j.headers.length === 0 && <NoTable job={j} />}
       </Card>
-      {j.validation_errors.length > 0 && (
+      {j.validation_errors.length > 0 && j.source_text == null && (
         <Card title={`Rows that failed validation (${j.validation_errors.length})`}>
           <table className="w-full text-left text-xs">
             <thead className="text-slate-500">
@@ -240,6 +263,224 @@ function ImportDetail({ id }: { id: number }) {
         </Card>
       )}
       {j.dataset === 'rfp_lanes' && j.status === 'mapped' && !j.rfp_ref && <StartRfp job={j} />}
+    </div>
+  );
+}
+
+const LANE_COLUMNS: { field: string; label: string }[] = [
+  { field: 'origin', label: 'Origin' },
+  { field: 'destination', label: 'Dest.' },
+  { field: 'tons', label: 'Tons' },
+  { field: 'max_transit_days', label: 'Days' },
+  { field: 'requirements_text', label: 'Special requirements' },
+];
+
+type LaneDraft = Record<string, string>;
+
+/** Lanes Claude read from text with no table: the text beside an editable lane table to confirm or correct. */
+function TextLanes({ job }: { job: ImportJob }) {
+  const { reviewer } = useReviewer();
+  const qc = useQueryClient();
+  const editable = job.status === 'needs_mapping_review';
+  const emptyLane = (): LaneDraft => Object.fromEntries(LANE_COLUMNS.map((c) => [c.field, '']));
+  const [rows, setRows] = useState<LaneDraft[]>(() => {
+    const read = job.sample_rows.map((r) =>
+      Object.fromEntries(job.headers.map((h, i) => [h, r[i] == null ? '' : String(r[i] as string | number)])),
+    );
+    return read.length || !editable ? read : [emptyLane()]; // nothing read: start with one blank lane
+  });
+  const m = useMutation({
+    mutationFn: (reject: boolean) =>
+      api.mappingDecision(job.id, { reviewer, reject, rows: reject ? undefined : rows }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['imports'] }),
+  });
+  const set = (i: number, field: string, value: string) =>
+    setRows((rs) => rs.map((r, j) => (j === i ? { ...r, [field]: value } : r)));
+  const blank = (v: string | undefined) => !v || !v.trim();
+  const x = job.extraction;
+  return (
+    <div className="mt-3 space-y-3 text-sm">
+      {x && (
+        <p
+          className={`rounded-md border px-3 py-2 ${
+            x.cannot_parse
+              ? 'border-amber-300 bg-amber-50 text-amber-900'
+              : 'border-slate-200 bg-slate-50 text-slate-700'
+          }`}
+        >
+          <b>
+            {x.cannot_parse
+              ? 'Claude could not read the lanes. '
+              : x.auto_accepted
+                ? 'Used automatically (auto mode). '
+                : 'Claude: '}
+          </b>
+          {x.reason} {!x.cannot_parse && <Confidence value={x.confidence} threshold={job.threshold_used} />}
+        </p>
+      )}
+      <div className="space-y-3">
+        <div>
+          <div className="mb-1 text-xs font-medium text-slate-500">Text of {job.file_name}</div>
+          <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-md border border-slate-200 bg-slate-50 p-2 text-xs">
+            {job.source_text || '(no text could be read from this file; open the original email or file)'}
+          </pre>
+        </div>
+        <div>
+          <div className="mb-1 flex items-baseline justify-between text-xs">
+            <span className="font-medium text-slate-500">Lanes ({rows.length})</span>
+            {editable && (
+              <span className="text-slate-400">
+                Click a cell to edit. Red cells are missing a required value.
+              </span>
+            )}
+          </div>
+          <div className="overflow-x-auto rounded-md border border-slate-300">
+            <table className="w-full table-fixed border-collapse text-left text-xs">
+              <colgroup>
+                <col className="w-8" />
+                <col className="w-[60px]" />
+                <col className="w-[60px]" />
+                <col className="w-[64px]" />
+                <col className="w-[64px]" />
+                <col />
+                {editable && <col className="w-8" />}
+              </colgroup>
+              <thead className="bg-slate-100 text-slate-600">
+                <tr>
+                  <th className="border-b border-slate-300 px-2 py-1.5 text-center font-medium">#</th>
+                  {LANE_COLUMNS.map((c) => (
+                    <th
+                      key={c.field}
+                      className="whitespace-nowrap border-b border-l border-slate-300 px-2 py-1.5 font-medium"
+                    >
+                      {c.label}
+                      {c.field !== 'requirements_text' && editable && (
+                        <span className="text-red-500"> *</span>
+                      )}
+                    </th>
+                  ))}
+                  {editable && <th className="border-b border-l border-slate-300" />}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <tr key={i} className="border-b border-slate-200 last:border-b-0 even:bg-slate-50/60">
+                    <td className="px-2 py-1 text-center align-top text-slate-400">{i + 1}</td>
+                    {LANE_COLUMNS.map((c) => {
+                      const missing = blank(r[c.field]) && c.field !== 'requirements_text';
+                      const numeric = c.field === 'tons' || c.field === 'max_transit_days';
+                      const cell = `block w-full bg-transparent px-2 py-1.5 outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-blue-500 ${
+                        numeric ? 'text-right tabular-nums' : ''
+                      } ${c.field === 'origin' || c.field === 'destination' ? 'uppercase' : ''}`;
+                      return (
+                        <td
+                          key={c.field}
+                          className={`border-l border-slate-200 p-0 align-top ${editable && missing ? 'bg-red-50' : ''}`}
+                        >
+                          {!editable ? (
+                            <div className={`${cell} whitespace-pre-wrap`}>{r[c.field]}</div>
+                          ) : c.field === 'requirements_text' ? (
+                            <textarea
+                              aria-label={`Lane ${i + 1} ${c.label}`}
+                              rows={1}
+                              className={`${cell} resize-none [field-sizing:content]`}
+                              value={r[c.field] ?? ''}
+                              placeholder="none"
+                              onChange={(e) => set(i, c.field, e.target.value)}
+                            />
+                          ) : (
+                            <input
+                              aria-label={`Lane ${i + 1} ${c.label}`}
+                              inputMode={numeric ? 'decimal' : undefined}
+                              maxLength={c.field === 'origin' || c.field === 'destination' ? 3 : undefined}
+                              className={cell}
+                              value={r[c.field] ?? ''}
+                              onChange={(e) =>
+                                set(
+                                  i,
+                                  c.field,
+                                  c.field === 'origin' || c.field === 'destination'
+                                    ? e.target.value.toUpperCase()
+                                    : e.target.value,
+                                )
+                              }
+                            />
+                          )}
+                        </td>
+                      );
+                    })}
+                    {editable && (
+                      <td className="border-l border-slate-200 text-center align-top">
+                        <button
+                          className="px-1 py-1.5 text-slate-400 hover:text-red-600"
+                          aria-label={`Remove lane ${i + 1}`}
+                          title="Remove lane"
+                          onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}
+                        >
+                          ✕
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {editable && (
+            <button
+              className="mt-2 text-xs text-blue-600 hover:underline"
+              onClick={() => setRows((rs) => [...rs, emptyLane()])}
+            >
+              + Add lane
+            </button>
+          )}
+        </div>
+      </div>
+      {editable && (
+        <>
+          <ErrorBox error={m.error} />
+          <div className="flex gap-2">
+            <Button
+              variant="primary"
+              busy={m.isPending && m.variables === false}
+              disabled={rows.length === 0}
+              onClick={() => m.mutate(false)}
+            >
+              Confirm lanes
+            </Button>
+            <Button
+              variant="danger"
+              busy={m.isPending && m.variables === true}
+              onClick={() => m.mutate(true)}
+            >
+              Reject file
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** An import with nothing to map (e.g. a letter with no table): say so, and let the reviewer reject it. */
+function NoTable({ job }: { job: ImportJob }) {
+  const { reviewer } = useReviewer();
+  const qc = useQueryClient();
+  const m = useMutation({
+    mutationFn: () => api.mappingDecision(job.id, { reviewer, mapping: null, reject: true }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['imports'] }),
+  });
+  return (
+    <div className="mt-3 space-y-2 text-sm">
+      <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+        No table was found in this file, so there are no columns to map. Reject it, then upload the lanes as a
+        table (CSV, Excel, a delimited .txt, or a table in Word/PDF). A written request with no table goes in
+        the <b>Shipper's request</b> box when you start the RFP.
+      </p>
+      <ErrorBox error={m.error} />
+      <Button variant="danger" busy={m.isPending} onClick={() => m.mutate()}>
+        Reject file
+      </Button>
     </div>
   );
 }
@@ -366,6 +607,7 @@ function StartRfp({ job }: { job: ImportJob }) {
   const [sender, setSender] = useState('');
   const [name, setName] = useState('');
   const [subject, setSubject] = useState(`RFP from ${job.file_name}`);
+  const [request, setRequest] = useState(job.source_text ?? ''); // a letter's text is the shipper's request
   const m = useMutation({
     mutationFn: () =>
       api.startRfp({
@@ -373,6 +615,7 @@ function StartRfp({ job }: { job: ImportJob }) {
         sender_address: sender,
         sender_name: name || undefined,
         subject,
+        notes: request.trim() || undefined,
       }),
     onSuccess: (rfp) => nav(`/rfps/${rfp.rfp_ref}`),
   });
@@ -393,6 +636,19 @@ function StartRfp({ job }: { job: ImportJob }) {
         <div className="sm:col-span-2">
           <Field label="Subject">
             <input className={inputCls} value={subject} onChange={(e) => setSubject(e.target.value)} />
+          </Field>
+        </div>
+        <div className="sm:col-span-2">
+          <Field
+            label="Shipper's request (email text)"
+            hint="Paste the shipper's email or request letter. It is read for each lane's special requirements when the file has no requirements column."
+          >
+            <textarea
+              className={`${inputCls} min-h-28`}
+              value={request}
+              onChange={(e) => setRequest(e.target.value)}
+              placeholder="e.g. MEX to CDG: dangerous goods on every leg. FRA to MEX: the pieces are oversized."
+            />
           </Field>
         </div>
       </div>

@@ -79,5 +79,7 @@ def send_quote(state: RfpWorkflowState) -> dict:
                     )
                 )
                 one(s, Lane, f["lane_id"]).status = LaneStatus.QUOTED
+            else:  # declined lanes are part of what was proposed, so the stored proposal matches the email
+                s.add(ProposalLane(proposal_id=p.id, lane_id=f["lane_id"], decline_reason=f["reason_not_served"]))
         one(s, Rfp, state.rfp_id).status = RfpStatus.AWAITING_SHIPPER
     return {"outgoing_message_ids": [*state.outgoing_message_ids, msg.message_id]}

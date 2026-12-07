@@ -64,6 +64,34 @@ class PricedLane(BaseModel):
 
 class PricingReplyExtraction(LlmDecision):
     lanes: list[PricedLane]
+    cannot_parse: bool = Field(
+        default=False,
+        description="True if the reply clearly gives prices but you cannot read them reliably (garbled text, "
+        "a layout you can't follow, prices you can't tie to lanes). A person will read the email instead.",
+    )
+    cannot_parse_reason: str | None = Field(default=None, description="Why the prices can't be read, if so.")
+
+
+class ExtractedLane(BaseModel):
+    origin: str | None = Field(description="Origin airport as a 3-letter IATA code (e.g. MEX), or null if unclear.")
+    destination: str | None = Field(description="Destination airport as a 3-letter IATA code, or null if unclear.")
+    tons: float | None = Field(description="Tons of freight for this lane, or null if not stated.")
+    max_transit_days: int | None = Field(description="Maximum transit time in days, or null if not stated.")
+    requirements_text: str | None = Field(
+        description="The shipper's words about special handling that apply to this lane (including any that apply "
+        "to all lanes), copied as written; null if none."
+    )
+
+
+class LaneTextExtraction(LlmDecision):
+    """RFP lanes read from text with no table (an email body or a written request)."""
+
+    lanes: list[ExtractedLane]
+    cannot_parse: bool = Field(
+        description="True if you cannot read the lanes from this text: no origin/destination pairs, unreadable "
+        "text, or not a freight request. A person will enter the lanes instead."
+    )
+    cannot_parse_reason: str | None = Field(default=None, description="Why the lanes can't be read, if so.")
 
 
 class QuoteLaneSummary(BaseModel):

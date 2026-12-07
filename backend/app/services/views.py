@@ -172,6 +172,7 @@ def proposal_view(s: Session, p: Proposal) -> ProposalResponse:
                 "total_price": pl.total_price,
                 "services_fulfilled": pl.services_fulfilled,
                 "services_not_fulfilled": pl.services_not_fulfilled,
+                "decline_reason": pl.decline_reason,
             }
         )
     m = s.exec(select(KickoffMeeting).where(KickoffMeeting.proposal_id == p.id)).first()
