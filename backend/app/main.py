@@ -28,13 +28,17 @@ async def lifespan(app: FastAPI):
     )
     hub.bind(asyncio.get_running_loop())
     events.subscribe(hub.publish)
-    runtime.runner()  # build the graph and the PostgreSQL checkpointer once
-    get_langfuse()  # Langfuse if keys are set; otherwise logs where the local trace file is
-    poller.start()
-    yield
-    poller.stop()
-    shutdown_tracing()
-    events.unsubscribe(hub.publish)
+    try:
+        runtime.runner()  # build the graph and the PostgreSQL checkpointer once
+        get_langfuse()  # Langfuse if keys are set; otherwise logs where the local trace file is
+        poller.start()
+        yield
+    finally:
+        # Runs on normal shutdown, on cancellation, and if a startup step above fails. Each call is safe
+        # even if its matching start step never ran.
+        poller.stop()
+        shutdown_tracing()
+        events.unsubscribe(hub.publish)
 
 
 def create_app() -> FastAPI:
