@@ -1,0 +1,8 @@
+Origin (airport),Destination (airport),Tons of freight,Maximum transit time (days)
+MEX,CDG,12.3,11
+DFW,MEX,36.2,17
+NRT,GRU,76.7,9
+FRA,MEX,50.9,13
+FAI,SIN,46.1,20
+HKG,LAX,61.8,11
+DXB,MIA,38.8,9

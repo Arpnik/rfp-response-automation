@@ -1,0 +1,14 @@
+Subject: Re: [{RFP_REF}] Pricing request
+
+Hi team,
+
+Rates for {RFP_REF} below, all-in per ton:
+
+{RFP_REF}-L01  MEX -> CDG: 2,800 USD per ton, incl. dangerous goods handling
+{RFP_REF}-L02  DFW -> MEX: 1,240 USD per ton, incl. high-value security
+{RFP_REF}-L03  NRT -> GRU: 3,150 USD per ton, incl. dangerous goods handling
+
+Valid for 30 days.
+
+Regards,
+Pricing Desk

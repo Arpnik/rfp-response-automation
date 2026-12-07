@@ -1,0 +1,88 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 2297 >>
+stream
+BT /F1 11 Tf 50 750 Td (Air freight RFP - Acme Freight) Tj ET
+BT /F1 11 Tf 50 734 Td (Please quote the lanes below, price per ton. - Maya Chen) Tj ET
+BT /F1 9 Tf 53.0 694 Td (Origin) Tj ET
+BT /F1 9 Tf 113.0 694 Td (Destination) Tj ET
+BT /F1 9 Tf 188.0 694 Td (Tons) Tj ET
+BT /F1 9 Tf 238.0 694 Td (Max transit \(days\)) Tj ET
+BT /F1 9 Tf 333.0 694 Td (Special requirements) Tj ET
+BT /F1 9 Tf 53.0 674 Td (MEX) Tj ET
+BT /F1 9 Tf 113.0 674 Td (CDG) Tj ET
+BT /F1 9 Tf 188.0 674 Td (12.3) Tj ET
+BT /F1 9 Tf 238.0 674 Td (11) Tj ET
+BT /F1 9 Tf 333.0 674 Td (Dangerous-goods handling on every leg) Tj ET
+BT /F1 9 Tf 53.0 654 Td (DFW) Tj ET
+BT /F1 9 Tf 113.0 654 Td (MEX) Tj ET
+BT /F1 9 Tf 188.0 654 Td (36.2) Tj ET
+BT /F1 9 Tf 238.0 654 Td (17) Tj ET
+BT /F1 9 Tf 333.0 654 Td (High-value security, including connecting flights) Tj ET
+BT /F1 9 Tf 53.0 634 Td (NRT) Tj ET
+BT /F1 9 Tf 113.0 634 Td (GRU) Tj ET
+BT /F1 9 Tf 188.0 634 Td (76.7) Tj ET
+BT /F1 9 Tf 238.0 634 Td (9) Tj ET
+BT /F1 9 Tf 333.0 634 Td (Approved dangerous-goods handling) Tj ET
+BT /F1 9 Tf 53.0 614 Td (FRA) Tj ET
+BT /F1 9 Tf 113.0 614 Td (MEX) Tj ET
+BT /F1 9 Tf 188.0 614 Td (50.9) Tj ET
+BT /F1 9 Tf 238.0 614 Td (13) Tj ET
+BT /F1 9 Tf 333.0 614 Td (Dangerous goods on every leg; oversized pieces) Tj ET
+BT /F1 9 Tf 53.0 594 Td (FAI) Tj ET
+BT /F1 9 Tf 113.0 594 Td (SIN) Tj ET
+BT /F1 9 Tf 188.0 594 Td (46.1) Tj ET
+BT /F1 9 Tf 238.0 594 Td (20) Tj ET
+BT /F1 9 Tf 333.0 594 Td (Standard general cargo, no special services) Tj ET
+BT /F1 9 Tf 53.0 574 Td (HKG) Tj ET
+BT /F1 9 Tf 113.0 574 Td (LAX) Tj ET
+BT /F1 9 Tf 188.0 574 Td (61.8) Tj ET
+BT /F1 9 Tf 238.0 574 Td (11) Tj ET
+BT /F1 9 Tf 333.0 574 Td (Continuous 2-8 C cold chain) Tj ET
+BT /F1 9 Tf 53.0 554 Td (DXB) Tj ET
+BT /F1 9 Tf 113.0 554 Td (MIA) Tj ET
+BT /F1 9 Tf 188.0 554 Td (38.8) Tj ET
+BT /F1 9 Tf 238.0 554 Td (9) Tj ET
+BT /F1 9 Tf 333.0 554 Td (Keep cool if possible, handle with care) Tj ET
+50.0 708 m 562.0 708 l S
+50.0 688 m 562.0 688 l S
+50.0 668 m 562.0 668 l S
+50.0 648 m 562.0 648 l S
+50.0 628 m 562.0 628 l S
+50.0 608 m 562.0 608 l S
+50.0 588 m 562.0 588 l S
+50.0 568 m 562.0 568 l S
+50.0 548 m 562.0 548 l S
+50.0 708 m 50.0 548 l S
+110.0 708 m 110.0 548 l S
+185.0 708 m 185.0 548 l S
+235.0 708 m 235.0 548 l S
+330.0 708 m 330.0 548 l S
+562.0 708 m 562.0 548 l S
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000002590 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+2660
+%%EOF
