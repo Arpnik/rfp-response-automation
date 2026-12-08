@@ -73,13 +73,19 @@ def smart_responder(system: str, user: str):
                 )
             )
         return {"lanes": out}
-    if "text of an air-freight RFP" in system:
+    if "return every lane (one origin-destination pair)" in system:
         text = user.split("<<<", 1)[1].rsplit(">>>", 1)[0]
-        lanes = []
+        lanes = _table_lanes(text)
+        seen = {(ln["origin"], ln["destination"]): ln for ln in lanes}
         for line in text.splitlines():
             # "MEX to CDG", or "Mexico City (MEX) to Paris (CDG)"
             m = _re.search(r"\b([A-Z]{3})\)? to (?:[A-Za-z .]+\()?([A-Z]{3})\b", line)
             if not m:
+                continue
+            if (m.group(1), m.group(2)) in seen:  # a sentence about a table lane: merged into its requirements
+                ln = seen[(m.group(1), m.group(2))]
+                if line.strip() not in (ln["requirements_text"] or ""):
+                    ln["requirements_text"] = " ".join(x for x in (ln["requirements_text"], line.strip()) if x)
                 continue
             tons = _re.search(r"(\d+(?:\.\d+)?) tons", line)
             days = _re.search(r"(\d+) days", line)
@@ -154,3 +160,67 @@ class FakeSender:
         msg = build_message(self.address, email)
         self.sent.append(email)
         return msg["Message-ID"], msg
+
+
+_COLS = {
+    "origin": ("origin", "from", "pol"),
+    "destination": ("destination", "dest", "to", "pod"),
+    "tons": ("tons", "tonnes", "weight", "ton"),
+    "max_transit_days": ("max_transit_days", "maximum transit", "max transit", "transit", "days"),
+    "requirements_text": ("requirements", "special", "notes", "handling"),
+}
+
+
+def _cells(line: str) -> list[str]:
+    for sep in (" | ", "\t", ";", ","):
+        if sep in line:
+            return [c.strip() for c in line.split(sep)]
+    return [line.strip()]
+
+
+def _num(v: str | None, kind=float):
+    try:
+        return kind(float(str(v).replace(",", "."))) if v not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def _table_lanes(text: str) -> list[dict]:
+    """Lanes from table rows in the text (a CSV, a sheet, or a document table given as rows), the way Claude
+    reads a header and its rows: a header naming origin and destination, then one lane per row."""
+    lanes, cols = [], None
+    for line in text.splitlines():
+        cells = _cells(line)
+        low = [c.lower() for c in cells]
+        found = {
+            f: next(
+                (i for i, c in enumerate(low) if any(c.startswith(n) or (len(n) > 3 and n in c) for n in names)), None
+            )
+            for f, names in _COLS.items()
+        }
+        if found["origin"] is not None and found["destination"] is not None and len(cells) > 1:
+            cols = found
+            continue
+        if cols is None or len(cells) < 2:
+            if not line.strip():
+                cols = None
+            continue
+
+        def get(f, cells=cells, cols=cols):
+            i = cols[f]
+            return cells[i] if i is not None and i < len(cells) else None
+
+        o, d = (get("origin") or "").upper(), (get("destination") or "").upper()
+        if not (_re.fullmatch(r"[A-Z]{3}", o) and _re.fullmatch(r"[A-Z]{3}", d)):
+            continue
+        req = get("requirements_text")
+        lanes.append(
+            {
+                "origin": o,
+                "destination": d,
+                "tons": _num(get("tons")),
+                "max_transit_days": _num(get("max_transit_days"), int),
+                "requirements_text": req or None,
+            }
+        )
+    return lanes

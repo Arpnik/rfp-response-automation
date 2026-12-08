@@ -35,8 +35,9 @@ def is_document(file_name: str) -> bool:
     return Path(file_name).suffix.lower() in DOCUMENT_SUFFIXES
 
 
-def document_tables(content: bytes, file_name: str) -> list[list[list[Any]]]:
-    """Every table in a .docx or text-based .pdf, as rows of cell text (empty rows dropped)."""
+def document_tables(content: bytes, file_name: str, min_rows: int = 2) -> list[list[list[Any]]]:
+    """Every table in a .docx or text-based .pdf, as rows of cell text (empty rows dropped). An import needs
+    a header and at least one row (min_rows=2); text for Claude keeps one-row tables too."""
     tables: list[list[list[Any]]] = []
     try:
         if file_name.lower().endswith(".docx"):
@@ -53,7 +54,7 @@ def document_tables(content: bytes, file_name: str) -> list[list[list[Any]]]:
     except Exception:  # damaged or encrypted file: treated as having no table, never a crash
         return []
     tables = [[r for r in t if any(r)] for t in tables]
-    return [t for t in tables if len(t) >= 2]  # a header and at least one row
+    return [t for t in tables if len(t) >= min_rows]
 
 
 def list_sheets(content: bytes, file_name: str) -> list[str]:

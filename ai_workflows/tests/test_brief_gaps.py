@@ -8,7 +8,8 @@ from sqlalchemy import inspect, text
 
 from ai_workflows.nodes._proposal import fallback_quote, quote_fact_problems
 from ai_workflows.persistence import db
-from ai_workflows.tools.imports.documents import document_text, request_text
+from ai_workflows.tools.imports.documents import document_text, read_email
+from models.domain.email import AttachmentData as Att
 
 
 def _pdf(line: str) -> bytes:
@@ -44,11 +45,15 @@ def test_written_requests_are_read_from_txt_docx_and_pdf():
     assert document_text("req.txt", b"MEX to CDG: dangerous goods") == "MEX to CDG: dangerous goods"
     assert "oversized" in (document_text("req.docx", _docx("FRA to MEX: oversized pieces")) or "")
     assert "fragile" in (document_text("REQ.PDF", _pdf("GRU to SIN: fragile handling")) or "")
-    assert document_text("lanes.xlsx", b"x") is None  # spreadsheets are lane tables, not request text
+    assert document_text("lanes.xlsx", b"x") is None  # a damaged workbook: no text
     assert document_text("broken.pdf", b"not a pdf") is None  # unreadable: skipped, the body still counts
 
-    joined = request_text("See the attached request.", [("req.txt", b"MEX to CDG: DG"), ("logo.png", b"\x89PNG")])
-    assert joined == "See the attached request.\n\n--- Attached file: req.txt ---\nMEX to CDG: DG"
+    atts = [Att(file_name="req.txt", content=b"MEX to CDG: DG"), Att(file_name="logo.png", content=b"\x89PNG")]
+    joined = read_email("See the attached request.", atts).text
+    assert joined == (
+        "See the attached request.\n\n--- Attached file: req.txt ---\nMEX to CDG: DG"
+        "\n\n--- Attached file: logo.png (could not be read as text) ---"
+    )
 
 
 FACTS = [
@@ -120,7 +125,7 @@ def _sample_builders():
 
 def test_tables_are_read_from_word_pdf_and_txt(tmp_path):
     from ai_workflows.tools.imports.reader import list_sheets, read_sheet
-    from ai_workflows.tools.triage.rules import find_lane_table, has_price_table
+    from ai_workflows.tools.triage.rules import find_lane_table
     from models.domain.email import AttachmentData
 
     b = _sample_builders()
@@ -141,12 +146,6 @@ def test_tables_are_read_from_word_pdf_and_txt(tmp_path):
     letter = b"Hi team,\nplease quote MEX to CDG.\nThanks"
     assert len(read_sheet(letter, "letter.txt").headers) <= 1  # prose: no crash, no columns to map
     assert find_lane_table([AttachmentData(file_name="letter.txt", content=letter)]) is None
-
-    prices = [["Lane reference", "Price per ton", "Currency"], ["RFP-AAAA-L01", "2800", "USD"]]
-    assert has_price_table("p.pdf", b.make_pdf(tmp_path / "p.pdf", [], prices).read_bytes())
-    assert has_price_table("p.docx", b.make_docx(tmp_path / "p.docx", [], prices).read_bytes())
-    assert not has_price_table("letter.pdf", _pdf("Thanks for your request"))  # a PDF without a price table
-    assert not has_price_table("logo.png", b"\x89PNG")
 
 
 def test_keyword_rules_see_every_service_in_a_sentence():

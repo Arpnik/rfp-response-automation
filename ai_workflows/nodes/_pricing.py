@@ -8,7 +8,7 @@ import math
 from sqlmodel import Session
 
 from ai_workflows.integrations.email.templates import number, route_text, service_label, table_html
-from ai_workflows.persistence.repo import active_lanes, current_price, selected_route
+from ai_workflows.persistence.repo import active_lanes, current_price, lanes_for, selected_route
 from models.db.tables import Lane
 from models.domain.email import AttachmentData
 from models.domain.enums import LaneStatus
@@ -162,32 +162,44 @@ def pricing_status(s: Session, rfp_id: int) -> tuple[list[Lane], list[Lane], lis
 
 
 def pricing_lane_table(s: Session, rfp_id: int) -> list[dict]:
-    """Every lane sent to the pricing team, as the LLM sees it when it reads a reply: the same facts as the
-    request's table, plus whether the lane already has a price (a reply may revise it)."""
+    """Every lane of the RFP, as the LLM sees it when it reads a pricing reply: the same facts as the
+    request's table, plus whether the lane already has a price (a reply may revise it). Lanes that were not
+    sent for pricing (declined, or with no feasible route) are listed too, marked "not_priced", so a price
+    the reply gives for them is never matched to a neighbouring lane by mistake."""
     priced, missing, unclear = pricing_status(s, rfp_id)
     state = {ln.id: "priced" for ln in priced} | {ln.id: "missing" for ln in missing}
     state |= {ln.id: "unclear" for ln in unclear}
-    lanes = priceable_lanes(s, rfp_id)
+    lanes = lanes_for(s, rfp_id)
     out = []
     for ln, row in zip(lanes, lane_rows(s, lanes), strict=True):
-        p = current_price(s, ln.id) if state[ln.id] == "priced" else None
+        status = state.get(ln.id, "not_priced")
+        p = current_price(s, ln.id) if status == "priced" else None
         out.append(
             {
                 "lane_reference": ln.lane_ref,
                 "origin": ln.origin,
                 "destination": ln.destination,
-                "route": route_text(row["route"]),
+                "route": route_text(row["route"]) if row["route"] else None,
                 "tons": ln.tons,
                 "services_required": [service_label(x) for x in ln.parsed_requirements],
                 "services_not_available": [service_label(x) for x in row["services_unmet"].split("; ") if x],
-                "total_transit_days": row["total_transit_days"],
+                "total_transit_days": row["total_transit_days"] if row["route"] else None,
                 "max_transit_days": ln.max_transit_days,
-                "price_status": state[ln.id],
+                "price_status": status,
+                "not_priced_reason": None if status != "not_priced" else _not_priced_reason(ln),
                 "current_price_per_ton": p.price_per_ton if p else None,
                 "currency": p.currency if p else None,
             }
         )
     return out
+
+
+def _not_priced_reason(ln: Lane) -> str:
+    if ln.status == LaneStatus.DECLINED:
+        return f"declined: {ln.decline_reason}" if ln.decline_reason else "declined"
+    if ln.status == LaneStatus.INFEASIBLE:
+        return "no feasible route"
+    return f"not sent for pricing (status {ln.status})"
 
 
 # ---------- mock pricing team (dev / demo) ----------

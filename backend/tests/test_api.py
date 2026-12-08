@@ -224,18 +224,16 @@ def test_an_rfp_file_without_a_table_is_read_by_claude_and_confirmed(client):
     assert upload(client, b"just words", "x.txt", "transit_table").status_code == 422
 
 
-def test_text_lanes_skip_review_only_in_auto_mode_when_confident(client):
+def test_text_lanes_skip_review_when_claude_is_confident_and_complete(client):
+    """User decision: Claude's lanes are used as is when it is confident and every lane is complete and valid,
+    with or without auto mode; otherwise a person checks them."""
     r = upload(client, LETTER.encode(), "letter.txt", "rfp_lanes").json()
-    assert r["status"] == "needs_mapping_review" and not r["extraction"]["auto_accepted"]  # auto mode is off
-    body = {"priority": "fewest_legs_then_transit", "max_legs": 2, "changed_by": "alex"}
-    client.put("/settings/route-priority", json={**body, "auto_approve_route_plan": True})
-    r = upload(client, LETTER.encode() + b" ", "letter2.txt", "rfp_lanes").json()
     assert r["status"] == "mapped" and r["valid_row_count"] == 2 and r["extraction"]["auto_accepted"]
     r = upload(client, b"- FRA to JFK, 5 tons\n", "partial.txt", "rfp_lanes").json()  # no time limit: a person checks
-    assert r["status"] == "needs_mapping_review"
+    assert r["status"] == "needs_mapping_review" and not r["extraction"]["auto_accepted"]
 
 
-def test_an_emailed_rfp_without_a_table_waits_for_the_lanes_then_runs(client, monkeypatch):
+def test_an_emailed_prose_rfp_is_read_by_claude_and_runs(client, monkeypatch):
     from models.config.settings import get_settings
 
     monkeypatch.setenv("DEV_EMAIL_INJECTION", "true")
@@ -246,12 +244,7 @@ def test_an_emailed_rfp_without_a_table_waits_for_the_lanes_then_runs(client, mo
     rfp = (rfp["items"] if isinstance(rfp, dict) else rfp)[0]
     detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
     cp = next(c for c in detail["checkpoints"] if c["status"] == "pending")
-    assert cp["type"] == "column_mapping_review"
-    job = client.get(f"/imports/{cp['payload']['import_job_id']}").json()
-    assert job["source_text"].startswith("Hi team") and job["valid_row_count"] == 2
-    r = client.post(f"/imports/{job['id']}/mapping/decision", json={"reviewer": "alex", "rows": _lanes(job)})
-    assert r.json()["status"] == "mapped"
-    detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
+    assert cp["type"] == "shipper_review"  # lanes were read confidently: no lane check, on to the new sender
     assert [(ln["origin"], ln["destination"]) for ln in detail["lanes"]] == [("MEX", "CDG"), ("DFW", "MEX")]
     lane = client.get(f"/rfps/{rfp['rfp_ref']}/lanes/{detail['lanes'][0]['lane_ref']}").json()
     assert "dangerous goods" in lane["raw_requirements_text"]  # each lane keeps its own words from the text
@@ -317,7 +310,7 @@ def test_email_with_an_oversized_attachment_is_held_until_labelled_rfp(client, m
     assert rfps["items"] if isinstance(rfps, dict) else rfps
 
 
-def test_lanes_in_the_body_and_a_pdf_table_and_text_are_merged_for_review(client, monkeypatch):
+def test_lanes_in_the_body_a_pdf_table_and_pdf_text_are_read_in_one_call(client, monkeypatch):
     """The multi-leg sample: 2 lanes in the email body, 4 in a PDF table, 2 in the PDF's text."""
     import base64
     import importlib.util
@@ -356,12 +349,19 @@ def test_lanes_in_the_body_and_a_pdf_table_and_text_are_merged_for_review(client
         assert r.status_code < 300
         detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
         cp = next(c for c in detail["checkpoints"] if c["status"] == "pending")
-    assert cp["type"] == "column_mapping_review"
-    job = client.get(f"/imports/{cp['payload']['import_job_id']}").json()
-    pairs = [(r[0], r[1]) for r in job["sample_rows"]]
-    assert pairs[:4] == [("AMS", "DXB"), ("ATL", "BOG"), ("AMS", "NRT"), ("ATL", "HKG")]  # the PDF table
-    assert set(pairs[4:]) == {("ATL", "MEX"), ("AMS", "MEX"), ("AMS", "DFW"), ("ATL", "DXB")}  # body + PDF text
-    assert job["extraction"]["lane_sources"] == ["table"] * 4 + ["text"] * 4
+    job = next(j for j in client.get("/imports").json() if j["file_name"] == "email_request.txt")
+    assert "[Table 1 in rfp_multi_leg.pdf]" in job["source_text"]  # the PDF's table rows, kept together
+    pairs = {(r[0], r[1]) for r in job["sample_rows"]}
+    assert pairs == {  # one Claude read: body, PDF table and PDF text together
+        ("ATL", "MEX"),
+        ("AMS", "MEX"),
+        ("AMS", "DXB"),
+        ("ATL", "BOG"),
+        ("AMS", "NRT"),
+        ("ATL", "HKG"),
+        ("AMS", "DFW"),
+        ("ATL", "DXB"),
+    }
 
     rows = [dict(zip(job["headers"], r, strict=True)) for r in job["sample_rows"]]
     # The fake reads one line at a time; some lanes state their days on the next line.

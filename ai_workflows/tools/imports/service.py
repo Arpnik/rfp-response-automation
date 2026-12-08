@@ -8,8 +8,8 @@ from sqlmodel import Session, select
 from ai_workflows.llm.client import structured_call
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
-from ai_workflows.persistence.repo import one, routing_settings
-from ai_workflows.tools.imports.documents import MAX_CHARS
+from ai_workflows.persistence.repo import one
+from ai_workflows.tools.imports.documents import CUT_MARK, MAX_EMAIL_CHARS
 from ai_workflows.tools.imports.filenames import safe_file_name
 from ai_workflows.tools.imports.mapping import mapping_problems, match_headers
 from ai_workflows.tools.imports.reader import file_hash, list_sheets, read_sheet
@@ -269,12 +269,14 @@ def create_text_import(
     thread_ref: str | None = None,
     email_message_id: int | None = None,
 ) -> ImportJob:
-    """RFP lanes from text with no table (an email body or a written request). Claude reads the lanes, or says it
-    can't. They're used straight away only in auto mode, when Claude is confident and every lane is complete;
-    otherwise a person confirms or corrects them, next to the text, before the RFP goes on."""
+    """RFP lanes read by Claude from a whole email (body and every attachment) or an uploaded written request,
+    whatever its mix of prose and tables. Claude's lanes are used straight away when it is confident (at least
+    the threshold) and every lane is complete and valid, with or without auto mode (user decision). Otherwise,
+    or when Claude can't read the text, or the text was cut off for length, a person confirms or corrects them
+    next to the text before the RFP goes on."""
     threshold = get_settings().triage_min_confidence
     path, h = store_file(content, file_name)
-    text = text.strip()[:MAX_CHARS]
+    text = text.strip()[: MAX_EMAIL_CHARS + 200]  # read_email already cut it, with a visible mark
     res = None
     if text:
         res = structured_call(
@@ -299,8 +301,8 @@ def create_text_import(
     else:
         reason = out.reasoning
     confidence = out.confidence if out else 0.0
+    cut = CUT_MARK in text  # lanes may be missing: a person checks
     with session_scope() as s:
-        auto = routing_settings(s).auto_approve_route_plan
         job = ImportJob(
             dataset=ImportDataset.RFP_LANES,
             source=source,
@@ -320,7 +322,7 @@ def create_text_import(
             source_text=text,
         )
         _validate_into(job, LANE_FIELDS, grid)
-        accepted = auto and not cannot and not job.validation_errors and confidence >= threshold
+        accepted = not cannot and not cut and not job.validation_errors and confidence >= threshold
         if accepted:
             job.status = ImportStatus.MAPPED
         job.extraction = {
@@ -335,7 +337,8 @@ def create_text_import(
         problems = len(job.validation_errors)
     if accepted:
         why = (
-            f"Auto mode: Claude read {len(grid)} lane(s) with confidence {confidence:.2f} (≥ {threshold}); used as is."
+            f"Claude read {len(grid)} lane(s) with confidence {confidence:.2f} (≥ {threshold}), all complete and "
+            "valid; used as is."
         )
     elif cannot:
         why = f"Claude could not read the lanes: {reason} A person enters them, next to the text."
@@ -343,8 +346,9 @@ def create_text_import(
         why = (
             f"Claude read {len(grid)} lane(s) with confidence {confidence:.2f}"
             + (f"; {problems} value(s) missing or invalid" if problems else "")
-            + ("." if auto else "; auto mode is off.")
-            + " A person confirms or corrects them, next to the text."
+            + (f", below {threshold}" if confidence < threshold else "")
+            + ("; the email was too long and was cut off, so lanes may be missing" if cut else "")
+            + ". A person confirms or corrects them, next to the text."
         )
     record_step(
         "column_mapper",
@@ -385,7 +389,7 @@ def check_text_for_extra_lanes(
     urgent lanes in the body, the rest in a PDF table). Claude reads the text for lanes; any whose airport pair
     is not in the table are merged in, and a person confirms all the lanes next to the text before the RFP goes
     on. With no extra lanes the table is used as is. Text lanes are never dropped silently."""
-    text = text.strip()[:MAX_CHARS]
+    text = text.strip()[: MAX_EMAIL_CHARS + 200]  # read_email already cut it, with a visible mark
     job = get_job(job_id)
     table = list(job.rows)
     res = structured_call(
