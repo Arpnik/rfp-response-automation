@@ -12,19 +12,16 @@ from ai_workflows.observability.langfuse_client import emit_span, trace_run
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import now, one
-from ai_workflows.tools.imports.documents import request_text
-from ai_workflows.tools.imports.reader import table_problem
-from ai_workflows.tools.imports.service import create_import, create_text_import, store_file
+from ai_workflows.tools.imports.documents import read_email
+from ai_workflows.tools.imports.service import create_text_import, store_file
 from ai_workflows.tools.references.codes import new_rfp_ref
 from ai_workflows.tools.triage.pipeline import TriageOutcome
-from ai_workflows.tools.triage.rules import find_lane_table
 from models.db.tables import EmailAttachment, EmailMessage, Proposal, ReviewItem, Rfp
 from models.domain.email import InboundEmail
 from models.domain.enums import (
     Actor,
     EmailDirection,
     EmailLabel,
-    ImportDataset,
     ImportSource,
     ProposalStatus,
     ReviewReason,
@@ -128,56 +125,25 @@ def create_rfp_from_email(email_id: int) -> tuple[str, int]:
         atts = list(s.exec(select(EmailAttachment).where(EmailAttachment.email_message_id == email_id)).all())
         email = to_domain(row, atts)
         rfp_ref = new_rfp_ref(lambda r: s.exec(select(Rfp).where(Rfp.rfp_ref == r)).first() is not None)
-    import_job_id = None
-    from_text = False
-    # The body plus any attached written request (.txt, .docx, .pdf): where the special requirements are.
-    text = request_text(email.body_text, [(a.file_name, a.content) for a in email.attachments])
-    found = find_lane_table(email.attachments)
-    if found:
-        file_name, sheet = found
-        content = next(a.content for a in email.attachments if a.file_name == file_name)
-        job = create_import(
-            content,
-            file_name,
-            ImportDataset.RFP_LANES,
-            ImportSource.EMAIL_ATTACHMENT,
-            source_ref=email.message_id,
-            sheet=sheet,
-            thread_ref=rfp_ref,
-            email_message_id=email_id,
-        )
-        import_job_id = job.id
-        with session_scope() as s:
-            for a in s.exec(
-                select(EmailAttachment).where(
-                    EmailAttachment.email_message_id == email_id, EmailAttachment.file_name == file_name
-                )
-            ).all():
+    # Claude reads the whole email: the body and every attachment, structured or not (tables in the body,
+    # spreadsheets, PDF / Word / text files with prose, tables, or both), and returns the lanes. A person
+    # confirms them only when Claude is unsure (create_text_import).
+    read = read_email(email.body_text, email.attachments)
+    text = read.text
+    job = create_text_import(
+        text.encode(),
+        "email_request.txt",
+        text,
+        ImportSource.EMAIL_ATTACHMENT,
+        source_ref=email.message_id,
+        thread_ref=rfp_ref,
+        email_message_id=email_id,
+    )
+    import_job_id = job.id
+    with session_scope() as s:  # every file Claude read is linked to the lanes it produced
+        for a in s.exec(select(EmailAttachment).where(EmailAttachment.email_message_id == email_id)).all():
+            if a.file_name in read.read:
                 a.import_job_id = job.id
-    elif email.body_text.strip() and table_problem(email.body_text.encode(), "email_body.csv") is None:
-        # A lane table typed into the email body (comma, tab, semicolon, or pipe separated).
-        job = create_import(
-            email.body_text.encode(),
-            "email_body.csv",
-            ImportDataset.RFP_LANES,
-            ImportSource.EMAIL_ATTACHMENT,
-            source_ref=email.message_id,
-            thread_ref=rfp_ref,
-            email_message_id=email_id,
-        )
-        import_job_id = job.id if job.row_count else None
-    else:
-        # No table anywhere: Claude reads the lanes from the text, or says it can't (a person then enters them).
-        job = create_text_import(
-            text.encode(),
-            "email_request.txt",
-            text,
-            ImportSource.EMAIL_ATTACHMENT,
-            source_ref=email.message_id,
-            thread_ref=rfp_ref,
-            email_message_id=email_id,
-        )
-        import_job_id, from_text = job.id, True
     with session_scope() as s:
         rfp = Rfp(
             rfp_ref=rfp_ref,
@@ -201,16 +167,11 @@ def create_rfp_from_email(email_id: int) -> tuple[str, int]:
         source_ref=f"email:{email.message_id}",
         thread_ref=rfp_ref,
         email_message_id=email_id,
-        reasoning=f"New RFP {rfp_ref} from {email.from_address}"
-        + (
-            f"; lane table from '{found[0]}'."
-            if found
-            else "; no lane table, so Claude reads the lanes from the email text."
-            if from_text
-            else "; lanes read from the email body."
-            if import_job_id
-            else "; no lane table found."
-        ),
+        reasoning=f"New RFP {rfp_ref} from {email.from_address}; Claude read the body"
+        + (f" and {len(read.read)} attachment(s): {', '.join(read.read)}" if read.read else "")
+        + (f". Not readable as text: {', '.join(read.not_read)}" if read.not_read else "")
+        + (". The email was too long and was cut off." if read.truncated else "."),
+        output={"attachments_read": read.read, "attachments_not_read": read.not_read, "truncated": read.truncated},
     )
     return rfp_ref, rfp_id
 

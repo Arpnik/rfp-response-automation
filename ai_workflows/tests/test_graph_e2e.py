@@ -19,6 +19,7 @@ from ai_workflows.tools.imports.service import create_import, load_transit_table
 from models.db.tables import (
     AgentStepRow,
     Checkpoint,
+    ImportJob,
     KickoffMeeting,
     Lane,
     Proposal,
@@ -551,7 +552,8 @@ def test_requirements_come_from_an_attached_request_file(world):
     with Session(engine) as s:
         lanes = s.exec(select(Lane).order_by(col(Lane.seq))).all()
     assert len(lanes) == 2
-    assert all("--- Attached file: request.txt ---" in (ln.raw_requirements_text or "") for ln in lanes)
+    # Claude merges what the note says about MEX to CDG into that table lane.
+    assert "dangerous-goods" in (lanes[0].raw_requirements_text or "")
     assert "DANGEROUS_GOODS" in lanes[0].parsed_requirements  # read from the attached file
 
 
@@ -689,7 +691,8 @@ def test_prices_in_an_attached_letter_and_an_unreadable_reply(world):
     assert cp is not None
     (lane,) = cp.payload["lanes"]  # L01 keeps its price; only the unpriced lane needs a person
     assert lane["state"] == "unclear" and "couldn't read the prices" in lane["reason"]
-    assert "unreadable" in lane["raw_text"]  # the reviewer sees the email text
+    email = cp.payload["emails"][str(lane["email_id"])]  # the reviewer sees the reply itself
+    assert "unreadable" in email["body_text"] and lane["raw_text"] is None
 
 
 def test_a_lane_with_a_blank_requirements_cell_is_read_from_the_email(world):
@@ -771,3 +774,310 @@ def test_auto_mode_takes_required_and_possible_services_when_confident(world):
     cp = pending(engine, rfp.id, "requirement_confirmation")
     assert cp is not None
     assert set(cp.payload["lanes"][0]["proposed_services"]) == {"FRAGILE_HANDLING", "TEMPERATURE_CONTROLLED_2_8C"}
+
+
+def test_pricing_reply_prompt_has_the_full_lane_table_and_is_traced(world, monkeypatch):
+    """Claude reads a pricing reply with the complete lane table (route, tons, services, days, price state)
+    and the whole reply; the exact prompt is what goes to the trace (Langfuse, or the local trace log)."""
+    import json
+
+    from ai_workflows.llm import client as llm_client
+
+    runner, _sender, engine = world
+    fake = FakeLLM(smart_responder)
+    set_llm_factory(lambda: fake)
+    traced = []
+    monkeypatch.setattr(llm_client, "emit_generation", lambda name, **kw: traced.append((name, kw)))
+
+    att = AttachmentData(file_name="rfp.xlsx", content=rfp_xlsx(slice(1, 3)))  # MEX→CDG, DFW→MEX: both feasible
+    process_inbound(inbound(SHIPPER, "Request for quote", "Please see attached lanes.", "<rfp9@acme>", [att]), runner)
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(runner, pending(engine, rfp.id, "shipper_review").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a")
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    with Session(engine) as s:
+        lanes = sorted(s.exec(select(Lane).where(Lane.rfp_id == rfp.id)).all(), key=lambda ln: ln.seq)
+
+    body = f"{lanes[0].lane_ref}: 2,800 USD per ton (DG included)"
+    process_inbound(inbound(PRICING, f"Re: [{rfp.rfp_ref}] Pricing request", body, "<p9@pricing>"), runner)
+
+    call = next(c for c in fake.calls if "extract prices from a reply" in c["system"])
+    user = call["user"]
+    table = json.loads(user[user.index("[") : user.index("]\n\nReply from the pricing team") + 1])
+    assert [r["lane_reference"] for r in table] == [ln.lane_ref for ln in lanes]
+    first = table[0]
+    assert (first["origin"], first["destination"]) == ("MEX", "CDG") and first["route"].startswith("MEX")
+    assert first["tons"] == lanes[0].tons and first["max_transit_days"] == lanes[0].max_transit_days
+    assert first["services_required"] == ["Dangerous goods"] and first["price_status"] == "missing"
+    assert body in user and "Message-ID: <p9@pricing>" in user
+
+    _name, kw = next(t for t in traced if t[0] == "parse_pricing_replies.llm_extract")
+    assert kw["input"] == {"system": call["system"], "user": user}
+    assert kw["metadata"]["prompt_version"] == "pricing_reply@v7"
+    assert kw["output"]["lanes"][0]["lane_reference"] == lanes[0].lane_ref
+
+
+def test_pricing_review_can_save_some_lanes_and_wait_for_the_rest(world):
+    """A reviewer fixes the unclear lane only: the missing lane stays open and the RFP waits for pricing again."""
+    runner, _sender, engine = world
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name="Acme", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    csv = (
+        b"origin,destination,tons,max_transit_days,requirements\n"
+        b"MEX,CDG,12.3,11,none\nDFW,MEX,36.2,17,none\nATL,MEX,5,9,none\n"
+    )
+    process_inbound(
+        inbound(SHIPPER, "RFP", "Lanes attached.", "<s1@acme>", [AttachmentData(file_name="l.csv", content=csv)]),
+        runner,
+    )
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    ref = rfp.rfp_ref
+    process_inbound(
+        inbound(PRICING, f"Re: [{ref}] Pricing", f"{ref}-L01: 2100 USD per ton\n{ref}-L02: 1.9 USD per kg", "<q1@x>"),
+        runner,
+    )
+    cp = pending(engine, rfp.id, "pricing_review")
+    assert cp is not None
+    states = {ln["lane_ref"]: ln["state"] for ln in cp.payload["lanes"]}
+    assert states == {f"{ref}-L02": "unclear", f"{ref}-L03": "missing"}
+    l02 = next(ln["lane_id"] for ln in cp.payload["lanes"] if ln["lane_ref"] == f"{ref}-L02")
+
+    # Only L02 is fixed; L03 is left empty.
+    decide(
+        runner,
+        cp.id,
+        CheckpointStatus.EDITED,
+        {"prices": {str(l02): {"price_per_ton": 1900, "currency": "USD"}}, "decline": []},
+        "a",
+    )
+    assert pending(engine, rfp.id, "pricing_review") is None  # not reopened for the lane left open
+    with Session(engine) as s:
+        assert s.get(Rfp, rfp.id).status == RfpStatus.AWAITING_PRICING
+        lanes = {ln.seq: ln for ln in s.exec(select(Lane)).all()}
+        assert lanes[2].status == LaneStatus.PRICED and lanes[3].status != LaneStatus.PRICED
+
+    # The pricing team prices the last lane later: the quote is drafted.
+    process_inbound(inbound(PRICING, f"Re: [{ref}] Pricing", f"{ref}-L03: 2300 USD per ton", "<q2@x>"), runner)
+    assert pending(engine, rfp.id, "quote_approval") is not None
+
+
+def test_claude_reads_every_attachment_of_a_pricing_reply(world):
+    """A reply with two spreadsheets (CSV and a two-sheet Excel), a PDF letter and an image: Claude gets the body
+    and every file's text in one call, with every lane of the RFP (a declined lane is listed as not_priced)."""
+    import json
+
+    from ai_workflows.tests.test_brief_gaps import _pdf
+
+    runner, _sender, engine = world
+    fake = FakeLLM(smart_responder)
+    set_llm_factory(lambda: fake)
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name="Acme", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    csv = (
+        b"origin,destination,tons,max_transit_days,requirements\n"
+        b"MEX,CDG,12.3,11,none\nDFW,MEX,36.2,17,none\nATL,MEX,5,9,none\nMEX,DFW,8,9,none\n"
+    )
+    process_inbound(
+        inbound(SHIPPER, "RFP", "Lanes attached.", "<m1@acme>", [AttachmentData(file_name="l.csv", content=csv)]),
+        runner,
+    )
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+        lanes = {ln.seq: ln for ln in s.exec(select(Lane)).all()}
+    ref = rfp.rfp_ref
+    decide(
+        runner,
+        pending(engine, rfp.id, "route_plan_approval").id,
+        CheckpointStatus.APPROVED,
+        {"action": "approve", "decline": [lanes[4].id]},
+        "a",
+    )
+
+    xlsx = io.BytesIO()
+    with pd.ExcelWriter(xlsx) as w:
+        pd.DataFrame([[f"{ref}-L02", 1850, "USD"]], columns=["Lane", "Rate/t", "Cur"]).to_excel(
+            w, sheet_name="Europe", index=False
+        )
+        pd.DataFrame([["notes", "valid 30 days"]], columns=["k", "v"]).to_excel(w, sheet_name="Terms", index=False)
+    atts = [
+        AttachmentData(file_name="rates_a.csv", content=f"lane,price\n{ref}-L01,2100 USD\n".encode()),
+        AttachmentData(file_name="rates_b.xlsx", content=xlsx.getvalue()),
+        AttachmentData(file_name="letter.pdf", content=_pdf(f"{ref}-L03 rate 2300 USD per ton")),
+        AttachmentData(file_name="logo.png", content=b"\x89PNG\r\n"),
+    ]
+    process_inbound(inbound(PRICING, f"Re: [{ref}] Pricing", "Rates attached.", "<m2@x>", atts), runner)
+
+    calls = [c for c in fake.calls if "extract prices from a reply" in c["system"]]
+    assert len(calls) == 1  # one call with everything
+    user = calls[0]["user"]
+    for marker in (
+        "--- Attached file: rates_a.csv ---",
+        "--- Attached file: rates_b.xlsx ---",
+        "[Sheet: Europe]",
+        f"{ref}-L02 | 1850 | USD",
+        "[Sheet: Terms]",
+        "--- Attached file: letter.pdf ---",
+        "--- Attached file: logo.png (could not be read as text) ---",
+    ):
+        assert marker in user, marker
+    table = json.loads(user[user.index("[") : user.index("]\n\nReply from the pricing team") + 1])
+    by_ref = {r["lane_reference"]: r for r in table}
+    assert len(table) == 4 and by_ref[f"{ref}-L04"]["price_status"] == "not_priced"
+    assert "declined" in by_ref[f"{ref}-L04"]["not_priced_reason"]
+
+    with Session(engine) as s:
+        lanes = {ln.seq: ln for ln in s.exec(select(Lane)).all()}
+        assert [lanes[i].status for i in (1, 2, 3)] == [LaneStatus.PRICED] * 3
+        assert lanes[4].status == LaneStatus.DECLINED
+        step = s.exec(
+            select(AgentStepRow).where(AgentStepRow.node == "parse_pricing_replies", AgentStepRow.action == "apply_llm")
+        ).one()
+        assert step.output["attachments_unreadable"] == ["logo.png"]
+    assert pending(engine, rfp.id, "quote_approval") is not None
+
+
+def _priced_rfp_waiting(runner, engine, tag):
+    with Session(engine) as s:
+        from models.db.tables import ShipperAddress
+
+        sh = Shipper(name=f"Acme {tag}", status="active")
+        s.add(sh)
+        s.flush()
+        s.add(ShipperAddress(shipper_id=sh.id, email=SHIPPER, match_source="approved"))
+        s.commit()
+    csv = b"origin,destination,tons,max_transit_days,requirements\nMEX,CDG,12.3,11,none\nDFW,MEX,36.2,17,none\n"
+    process_inbound(
+        inbound(SHIPPER, "RFP", "Lanes attached.", f"<{tag}@acme>", [AttachmentData(file_name="l.csv", content=csv)]),
+        runner,
+    )
+    with Session(engine) as s:
+        rfp = s.exec(select(Rfp)).one()
+    decide(
+        runner, pending(engine, rfp.id, "route_plan_approval").id, CheckpointStatus.APPROVED, {"action": "approve"}, "a"
+    )
+    return rfp
+
+
+def test_low_confidence_prices_go_to_a_person(world):
+    """Prices Claude reads with confidence below the threshold are kept but unclear: pricing review, no quote."""
+    runner, _sender, engine = world
+
+    def unsure(system, user):
+        out = smart_responder(system, user)
+        if "extract prices from a reply" in system:
+            out["confidence"] = 0.5
+        return out
+
+    set_llm_factory(lambda: FakeLLM(unsure))
+    rfp = _priced_rfp_waiting(runner, engine, "lc")
+    ref = rfp.rfp_ref
+    process_inbound(
+        inbound(PRICING, f"Re: [{ref}] Pricing", f"{ref}-L01: 2100 USD per ton\n{ref}-L02: 1900 USD per ton", "<lc@x>"),
+        runner,
+    )
+    cp = pending(engine, rfp.id, "pricing_review")
+    assert cp is not None and pending(engine, rfp.id, "quote_approval") is None
+    assert {ln["state"] for ln in cp.payload["lanes"]} == {"unclear"}
+    assert all("below the threshold" in ln["reason"] for ln in cp.payload["lanes"])
+    assert {ln["price_per_ton"] for ln in cp.payload["lanes"]} == {2100, 1900}  # shown to the reviewer
+
+
+def test_a_failed_pricing_call_goes_to_a_person(world):
+    """If Claude gives no valid answer, the open lanes go to pricing review instead of silently waiting."""
+    runner, _sender, engine = world
+
+    def broken(system, user):
+        return "not json" if "extract prices from a reply" in system else smart_responder(system, user)
+
+    set_llm_factory(lambda: FakeLLM(broken))
+    rfp = _priced_rfp_waiting(runner, engine, "fc")
+    process_inbound(inbound(PRICING, f"Re: [{rfp.rfp_ref}] Pricing", "Rates: see below", "<fc@x>"), runner)
+    cp = pending(engine, rfp.id, "pricing_review")
+    assert cp is not None and len(cp.payload["lanes"]) == 2
+    assert all("couldn't read this reply" in ln["reason"] for ln in cp.payload["lanes"])
+
+
+def test_pricing_review_shows_claudes_price_and_the_reply_with_its_attachments(world):
+    """An unclear price keeps Claude's figure for the reviewer to check, with the reply and its attachments
+    (ids for the same viewer as the Inbox and Emails pages)."""
+    runner, _sender, engine = world
+    set_llm_factory(lambda: FakeLLM(smart_responder))
+    rfp = _priced_rfp_waiting(runner, engine, "pv")
+    ref = rfp.rfp_ref
+    sheet = f"lane,price\n{ref}-L01,2100 USD per ton\n{ref}-L02,1.9 USD per kg\n".encode()
+    process_inbound(
+        inbound(
+            PRICING,
+            f"Re: [{ref}] Pricing",
+            "Rates in the sheet.",
+            "<pv@x>",
+            [AttachmentData(file_name="rates.csv", content=sheet, content_type="text/csv")],
+        ),
+        runner,
+    )
+    cp = pending(engine, rfp.id, "pricing_review")
+    (lane,) = cp.payload["lanes"]
+    assert lane["lane_ref"] == f"{ref}-L02" and lane["state"] == "unclear"
+    assert lane["price_per_ton"] == 1.9 and lane["currency"] == "USD"  # prefilled in the review form
+    email = cp.payload["emails"][str(lane["email_id"])]
+    assert email["subject"] == f"Re: [{ref}] Pricing" and email["body_text"] == "Rates in the sheet."
+    (att,) = email["attachments"]
+    assert att["file_name"] == "rates.csv" and att["content_type"] == "text/csv" and att["id"]
+
+
+PROSE_RFP = """Hi RFP Team,
+
+We are looking to obtain pricing proposals for two air freight lanes for Q1 2027.
+
+*Lane 1 - Atlanta (ATL) to Mexico City (MEX):* Approximately 8.5 tons of laboratory-related goods,
+ideally within 5 days.
+
+*Lane 2 - Amsterdam (AMS) to Mexico City (MEX):* Around 22 tons of general cargo. A transit time of up to
+12 days would be acceptable.
+
+Best regards,
+Maya
+"""
+
+
+def test_a_prose_email_with_commas_is_read_by_claude_not_as_a_csv(world):
+    """Regression: 'Hi RFP Team,' made the body parse as a two-column CSV and sent prose to column mapping.
+    Every shipper email now goes to Claude whole, so prose is never read as a table."""
+    runner, _sender, engine = world
+    set_llm_factory(lambda: FakeLLM(smart_responder))
+    process_inbound(inbound(SHIPPER, "Request for quote", PROSE_RFP, "<prose@acme>"), runner)
+    with Session(engine) as s:
+        job = s.exec(select(ImportJob).where(ImportJob.dataset == ImportDataset.RFP_LANES)).one()
+        assert job.file_name == "email_request.txt"  # the text import, not "email_body.csv"
+        assert job.source_text and "Lane 2" in job.source_text
+        assert "Hi RFP Team" not in job.mapping  # prose is never offered for column mapping
+
+
+def test_a_lane_table_typed_in_the_body_is_read_by_claude(world):
+    """A table typed into the body goes to Claude with the rest of the email; confident, complete lanes are
+    used without a person (even with auto mode off)."""
+    runner, _sender, engine = world
+    body = "Hi team, please quote:\n\norigin,destination,tons,max_transit_days\nMEX,CDG,12.3,11\nDFW,MEX,36.2,17\n"
+    process_inbound(inbound(SHIPPER, "Request for quote", body, "<typed@acme>"), runner)
+    with Session(engine) as s:
+        job = s.exec(select(ImportJob).where(ImportJob.dataset == ImportDataset.RFP_LANES)).one()
+        assert job.file_name == "email_request.txt" and job.status == "mapped"
+        assert [(r["origin"], r["destination"]) for r in job.rows] == [("MEX", "CDG"), ("DFW", "MEX")]

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlmodel import Session, col, select
 
 from ai_workflows.tools.imports.documents import document_text
+from ai_workflows.tools.imports.filenames import safe_file_name
 from ai_workflows.tools.imports.reader import table_problem
 from ai_workflows.tools.imports.service import (
     apply_lane_rows_decision,
@@ -20,10 +21,30 @@ from backend.app.services.views import import_job_view
 from models.api.request.import_file import ImportFileRequest
 from models.api.request.mapping_decision import MappingDecisionRequest
 from models.api.response.import_job import ImportJobResponse
+from models.config.settings import get_settings
 from models.db.tables import ImportJob, Rfp
 from models.domain.enums import ImportDataset, ImportSource, ImportStatus
 
 router = APIRouter(prefix="/imports", tags=["imports"])
+
+CHUNK = 1024 * 1024
+
+
+async def read_limited(file: UploadFile, limit: int) -> bytes:
+    """The upload's bytes, read in chunks so an oversized file is refused before it is all in memory."""
+    if file.size is not None and file.size > limit:
+        raise HTTPException(413, _too_large())
+    parts, total = [], 0
+    while chunk := await file.read(CHUNK):
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(413, _too_large())
+        parts.append(chunk)
+    return b"".join(parts)
+
+
+def _too_large() -> str:
+    return f"The file is larger than {get_settings().max_file_mb:g} MB (MAX_FILE_MB). Upload a smaller file."
 
 
 def _finish(job: ImportJob) -> ImportJobResponse:
@@ -43,10 +64,10 @@ async def upload(
     uploaded_by: str = Form("RFP Response Team"),
 ) -> ImportJobResponse:
     req = ImportFileRequest(dataset=dataset, sheet=sheet or None, uploaded_by=uploaded_by)
-    content = await file.read()
+    content = await read_limited(file, get_settings().max_file_bytes)
     if not content:
         raise HTTPException(400, "The file is empty.")
-    name = file.filename or "upload"
+    name = safe_file_name(file.filename)
     if problem := table_problem(content, name):
         if req.dataset != ImportDataset.RFP_LANES:
             raise HTTPException(
@@ -59,9 +80,7 @@ async def upload(
         job = create_text_import(content, name, text or "", ImportSource.UPLOAD, source_ref=f"upload:{req.uploaded_by}")
         return _finish(job)
     source = ImportSource.TRANSIT_TABLE if req.dataset == ImportDataset.TRANSIT_TABLE else ImportSource.UPLOAD
-    job = create_import(
-        content, file.filename or "upload", req.dataset, source, source_ref=f"upload:{req.uploaded_by}", sheet=req.sheet
-    )
+    job = create_import(content, name, req.dataset, source, source_ref=f"upload:{req.uploaded_by}", sheet=req.sheet)
     return _finish(job)
 
 

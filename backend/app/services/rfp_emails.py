@@ -90,6 +90,7 @@ def rfp_emails(s: Session, rfp: Rfp, lane_ref: str | None = None) -> RfpEmailsRe
                 to_address=e.to_address,
                 subject=e.subject,
                 body_text=e.body_text,
+                body_html=e.body_html,
                 at=aware(e.received_at or e.sent_at),
                 lane_refs=refs,
                 attachments=atts.get(e.id, []),

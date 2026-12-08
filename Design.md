@@ -234,7 +234,7 @@ ingest (file import, mapping, RFP and lane references)
   → await_pricing_replies
         ├─ "Send follow-up"  → send_pricing_followup (missing lanes only)
         ├─ "Enter prices"    → [pricing_review]
-        └─ reply arrives     → parse_pricing_replies (table or LLM; latest price per lane wins)
+        └─ reply arrives     → parse_pricing_replies (Claude reads body + every attachment; latest price per lane wins)
   → check_all_lanes_priced (missing/unclear → wait; after max follow-ups → [pricing_review])
   → create_proposal_reference → draft_quote (LLM, then fact check)
   → [quote_approval]  CHECKPOINT 2
@@ -299,7 +299,7 @@ Langfuse is for developers; the orchestration panel (from `agent_step`) is for r
 | `plan_routes` | Deterministic (§7.5) | Candidate and selected routes per lane |
 | `create_lane_references` | Deterministic | Lane references registered with the pricing address as expected sender |
 | `send_pricing_requests`, `send_pricing_followup` | Email | One request per RFP; follow-ups list missing lanes only |
-| `await_pricing_replies`, `parse_pricing_replies` | Poller; table import or LLM | Prices per lane; latest wins; price must be > 0 |
+| `await_pricing_replies`, `parse_pricing_replies` | Poller; LLM reads the body and every attachment as text (spreadsheets as ` \| ` rows), with the full lane table | Prices per lane; latest wins; price must be > 0 |
 | `pricing_review` | Human | Prices entered, or lanes declined |
 | `create_proposal_reference`, `draft_quote` | Deterministic; LLM | Proposal reference; `QuoteDraft` checked against stored lane facts |
 | `send_quote` | Email | Sent time and Message-ID |
@@ -368,7 +368,11 @@ App ◀──IMAP── Any sender         RFPs, replies, and other mail
 - `client.py`: `SmtpSender`, SSL or STARTTLS, retries with backoff.
 - `reader.py`: `ImapReader`, reads the whole INBOX (and optionally spam) with `BODY.PEEK`, keeps full text, headers and attachments.
 - `inbox.py`: stores each email once, triages, links, starts or resumes a run. Manual triage and **Reprocess** use the same path.
-- `outbox.py`: every outgoing email; adds the reference to subject, header and footer.
+- `outbox.py`: every outgoing email; adds the reference to subject, header and footer. Refuses to send when the attachments together exceed `MAX_EMAIL_ATTACHMENTS_MB`.
+- `templates.py`: outgoing emails are HTML with a plain-text alternative. Lanes go in a table (pricing request and follow-up: one row per lane with a blank price column; quote: route, transit, services included / not available, price, lane total, a total row, and declined lanes with the reason). The quote's lane table is built from the stored facts; Claude writes the text around it (`[LANE TABLE]` marks where it goes). At Checkpoint 2 and the shipper-email checkpoints the reviewer edits the whole email, table included, in a rich editor that shows it as it will be sent. The backend cleans the HTML (`nh3`: no scripts, styles, images or event handlers) before storing or sending, and adds the inline styles mail clients need. A quick lane check in the editor (and the full fact check on approval, kept in the audit trail) warns when the edited text no longer states a lane's reference or price. Sent emails show rendered, in a sandboxed frame, in the RFP's email list.
+- File names from uploads and email attachments are cleaned once (`tools/imports/filenames.py`: no folders, control or bidi characters, at most 200 characters) and are never written to the log.
+- Emailed RFPs: Claude reads the whole email in one `lane_extraction` call (v4), the body and every attachment as text (`documents.read_email`: spreadsheets row by row, PDF page text plus its tables as rows, Word paragraphs plus tables; unreadable files named; a long email cut off with a visible mark). No table is imported by code for an email. Uploaded files only: lanes outside the table: when an uploaded lane table comes with notes, Claude reads the notes once for lanes (`lane_extraction`, in `ingest`). Lanes whose airport pair isn't in the table are merged in, and the RFP waits at the lane review (`column_mapping_review`), with each lane marked *table* or *from text*, until a person confirms them all. When the text names no extra lanes, the table is used as is. If Claude fails, the review still opens with the table lanes and the reason. A text lane is never dropped silently.
+- Size limits: an upload over `MAX_FILE_MB` (default 25) is refused (HTTP 413). An inbound email with an attachment over the limit is stored but held in the inbox as `needs_review` (`attachment_too_large`), with nothing read or sent to Claude; once a person labels it (e.g. RFP) it is processed as usual, attachment included.
 - The poller runs every `EMAIL_POLL_SECONDS` in a backend thread.
 - Sending needs the app mailbox: without it, a run pauses with an error at its first send (no dev outbox), and the UI warns before approving a sending checkpoint.
 
@@ -542,13 +546,14 @@ Each pending checkpoint is an amber **Needs you** card with its own form on the 
 
 ### 12.1 Auto mode
 
-Off by default (Settings). It skips three reviews, only when there is no doubt; each skip is logged with the reason it would have needed a person.
+Off by default (Settings). It skips two reviews, only when there is no doubt; each skip is logged with the reason it would have needed a person.
 
 | Review | Skipped when |
 |---|---|
-| Lanes read from text | Claude's confidence ≥ threshold and every lane is complete and valid |
 | Requirement confirmation | Claude's confidence ≥ threshold; every service found (Claude's required and possible, plus keyword hits) is used |
 | Checkpoint 1 | Every lane has a route meeting all its services and its max days |
+
+Lanes Claude reads from a shipper's email are used without a person whenever Claude's confidence ≥ threshold and every lane is complete and valid, with or without auto mode (user decision).
 
 Always a person, even in auto mode: new senders, unclear emails and mappings, infeasible lanes, missing or unclear prices, and every email to the shipper.
 
@@ -701,6 +706,7 @@ Everything in sections 1–16 is built. Not built (see README, Future scope): OA
 - Auto mode (§12.1). Prices must be > 0 (§15). The quote is checked against stored lane facts, with a warning at CP2 (including a price changed by hand).
 - Reprocess a misread email; emails shown per lane. Max legs 1–15, with a faster iterative-deepening search (§7.5).
 - Doc pass: assumptions A33–A38, auto mode, testing as built; trimmed.
+- Pricing replies are read only by Claude (user decision): the body and every attachment (PDF, Word, text, CSV, Excel; images and scans are named but can't be read) in one call, with every lane of the RFP, including lanes not sent for pricing. Prompt `pricing_reply` v5: per-leg prices and conflicting figures in one reply are flagged unclear. The pricing review can save some lanes and keep waiting for the rest. One email reader for every email (`documents.read_email`: triage, shipper RFPs, pricing replies); Word and PDF tables via the import's `reader.document_tables`. Shipper RFP emails are read only by Claude (body and every attachment, structured or not); a person confirms the lanes only when Claude is unsure (fixes a prose email with a comma being read as a CSV). Prompts `lane_extraction` v5, `pricing_reply` v7. An email body with a table (HTML part) is read from its HTML, one " | " line per row, since mail clients flatten the plain-text copy of a table; quoted earlier mail keeps its "> " marks.
 
 **v0.9 (2026-12-05):** in-memory transit graph with additive uploads, newest-file-wins and invalidate/re-validate (§7.5); attachments on the RFP's Intake stage; reference footer wording; searchable dropdowns.
 

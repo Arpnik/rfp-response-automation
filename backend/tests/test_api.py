@@ -224,18 +224,16 @@ def test_an_rfp_file_without_a_table_is_read_by_claude_and_confirmed(client):
     assert upload(client, b"just words", "x.txt", "transit_table").status_code == 422
 
 
-def test_text_lanes_skip_review_only_in_auto_mode_when_confident(client):
+def test_text_lanes_skip_review_when_claude_is_confident_and_complete(client):
+    """User decision: Claude's lanes are used as is when it is confident and every lane is complete and valid,
+    with or without auto mode; otherwise a person checks them."""
     r = upload(client, LETTER.encode(), "letter.txt", "rfp_lanes").json()
-    assert r["status"] == "needs_mapping_review" and not r["extraction"]["auto_accepted"]  # auto mode is off
-    body = {"priority": "fewest_legs_then_transit", "max_legs": 2, "changed_by": "alex"}
-    client.put("/settings/route-priority", json={**body, "auto_approve_route_plan": True})
-    r = upload(client, LETTER.encode() + b" ", "letter2.txt", "rfp_lanes").json()
     assert r["status"] == "mapped" and r["valid_row_count"] == 2 and r["extraction"]["auto_accepted"]
     r = upload(client, b"- FRA to JFK, 5 tons\n", "partial.txt", "rfp_lanes").json()  # no time limit: a person checks
-    assert r["status"] == "needs_mapping_review"
+    assert r["status"] == "needs_mapping_review" and not r["extraction"]["auto_accepted"]
 
 
-def test_an_emailed_rfp_without_a_table_waits_for_the_lanes_then_runs(client, monkeypatch):
+def test_an_emailed_prose_rfp_is_read_by_claude_and_runs(client, monkeypatch):
     from models.config.settings import get_settings
 
     monkeypatch.setenv("DEV_EMAIL_INJECTION", "true")
@@ -246,12 +244,7 @@ def test_an_emailed_rfp_without_a_table_waits_for_the_lanes_then_runs(client, mo
     rfp = (rfp["items"] if isinstance(rfp, dict) else rfp)[0]
     detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
     cp = next(c for c in detail["checkpoints"] if c["status"] == "pending")
-    assert cp["type"] == "column_mapping_review"
-    job = client.get(f"/imports/{cp['payload']['import_job_id']}").json()
-    assert job["source_text"].startswith("Hi team") and job["valid_row_count"] == 2
-    r = client.post(f"/imports/{job['id']}/mapping/decision", json={"reviewer": "alex", "rows": _lanes(job)})
-    assert r.json()["status"] == "mapped"
-    detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
+    assert cp["type"] == "shipper_review"  # lanes were read confidently: no lane check, on to the new sender
     assert [(ln["origin"], ln["destination"]) for ln in detail["lanes"]] == [("MEX", "CDG"), ("DFW", "MEX")]
     lane = client.get(f"/rfps/{rfp['rfp_ref']}/lanes/{detail['lanes'][0]['lane_ref']}").json()
     assert "dangerous goods" in lane["raw_requirements_text"]  # each lane keeps its own words from the text
@@ -274,3 +267,109 @@ def test_max_legs_accepts_1_to_15_only(client):
         assert client.put("/settings/route-priority", json={**body, "max_legs": n}).json()["max_legs"] == n
     for n in (0, 16):
         assert client.put("/settings/route-priority", json={**body, "max_legs": n}).status_code == 422
+
+
+def test_upload_over_the_size_limit_is_refused(client, monkeypatch):
+    from models.config.settings import get_settings
+
+    monkeypatch.setenv("MAX_FILE_MB", "0.001")  # ~1 KB
+    get_settings.cache_clear()
+    r = upload(client, b"origin,destination\n" + b"FRA,JFK\n" * 500, "big.csv", "rfp_lanes")
+    assert r.status_code == 413 and "MAX_FILE_MB" in r.json()["detail"]
+
+
+def test_email_with_an_oversized_attachment_is_held_until_labelled_rfp(client, monkeypatch):
+    import base64
+
+    from models.config.settings import get_settings
+
+    monkeypatch.setenv("DEV_EMAIL_INJECTION", "true")
+    monkeypatch.setenv("MAX_FILE_MB", "0.001")
+    get_settings.cache_clear()
+    csv = b"Origin,Destination,Tons\n" + b"FRA,JFK,3\n" * 200
+    body = {
+        "from_address": "buyer@shipper.test",
+        "subject": "RFP for air freight",
+        "body_text": "Please quote the attached lanes.",
+        "attachments": [
+            {"file_name": "lanes.csv", "content_type": "text/csv", "content_b64": base64.b64encode(csv).decode()}
+        ],
+    }
+    assert client.post("/dev/inject-email", json=body).status_code < 300
+    item = client.get("/inbox").json()["items"][0]
+    assert item["label"] == "needs_review" and item["review_reason"] == "attachment_too_large"
+
+    def rfps():
+        r = client.get("/rfps").json()
+        return r["items"] if isinstance(r, dict) else r
+
+    assert rfps() == []  # held: no RFP until a person labels it
+    r = client.post(f"/inbox/{item['id']}/triage", json={"label": "rfp", "reviewer": "alex"})
+    assert r.status_code < 300
+    rfps = client.get("/rfps").json()
+    assert rfps["items"] if isinstance(rfps, dict) else rfps
+
+
+def test_lanes_in_the_body_a_pdf_table_and_pdf_text_are_read_in_one_call(client, monkeypatch):
+    """The multi-leg sample: 2 lanes in the email body, 4 in a PDF table, 2 in the PDF's text."""
+    import base64
+    import importlib.util
+
+    from models.config.settings import get_settings
+
+    monkeypatch.setenv("DEV_EMAIL_INJECTION", "true")
+    get_settings.cache_clear()
+    samples = Path(__file__).resolve().parents[2] / "data" / "samples"
+    spec = importlib.util.spec_from_file_location("sample_send", samples / "send.py")
+    send = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(send)
+    pdf = send.build_multi_leg_pdf()
+    subject, _, body = (samples / "rfp_multi_leg_email.txt").read_text().partition("\n\n")
+    att = {
+        "file_name": pdf.name,
+        "content_type": "application/pdf",
+        "content_b64": base64.b64encode(pdf.read_bytes()).decode(),
+    }
+    msg = {
+        "from_address": "buyer@shipper.test",
+        "subject": subject.removeprefix("Subject: "),
+        "body_text": body,
+        "attachments": [att],
+    }
+    assert client.post("/dev/inject-email", json=msg).status_code < 300
+
+    rfps = client.get("/rfps").json()
+    rfp = (rfps["items"] if isinstance(rfps, dict) else rfps)[0]
+    detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
+    cp = next(c for c in detail["checkpoints"] if c["status"] == "pending")
+    if cp["type"] == "shipper_review":  # a new sender is approved first
+        r = client.post(
+            f"/rfps/{rfp['rfp_ref']}/shipper/decision", json={"action": "approve", "reviewer": "alex", "name": "Acme"}
+        )
+        assert r.status_code < 300
+        detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
+        cp = next(c for c in detail["checkpoints"] if c["status"] == "pending")
+    job = next(j for j in client.get("/imports").json() if j["file_name"] == "email_request.txt")
+    assert "[Table 1 in rfp_multi_leg.pdf]" in job["source_text"]  # the PDF's table rows, kept together
+    pairs = {(r[0], r[1]) for r in job["sample_rows"]}
+    assert pairs == {  # one Claude read: body, PDF table and PDF text together
+        ("ATL", "MEX"),
+        ("AMS", "MEX"),
+        ("AMS", "DXB"),
+        ("ATL", "BOG"),
+        ("AMS", "NRT"),
+        ("ATL", "HKG"),
+        ("AMS", "DFW"),
+        ("ATL", "DXB"),
+    }
+
+    rows = [dict(zip(job["headers"], r, strict=True)) for r in job["sample_rows"]]
+    # The fake reads one line at a time; some lanes state their days on the next line.
+    days = {("ATL", "MEX"): 5, ("AMS", "MEX"): 12, ("AMS", "DFW"): 18, ("ATL", "DXB"): 35}
+    for r in rows:
+        r["max_transit_days"] = r["max_transit_days"] or days.get((r["origin"], r["destination"]))
+        r["tons"] = r["tons"] or 1
+    r = client.post(f"/imports/{job['id']}/mapping/decision", json={"reviewer": "alex", "rows": rows})
+    assert r.json()["status"] == "mapped"
+    detail = client.get(f"/rfps/{rfp['rfp_ref']}").json()
+    assert len(detail["lanes"]) == 8

@@ -18,6 +18,7 @@ class RfpEmailView(BaseModel):
     to_address: str
     subject: str
     body_text: str
+    body_html: str | None = None  # outbound emails: the HTML version that was sent
     at: datetime | None  # received (inbound) or sent (outbound)
     lane_refs: list[str]  # lanes this email names or priced; empty means it concerns the whole RFP
     attachments: list[AttachmentView]

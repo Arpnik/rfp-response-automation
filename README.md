@@ -37,11 +37,11 @@ Where each part of the challenge brief is handled.
 
 | Brief asks for | Where it's met |
 |---|---|
-| Read RFPs: a lane table (origin, destination, tons, max days) plus the shipper's free-text email | Emailed or uploaded as CSV, Excel, `.txt`, `.docx` or `.pdf`; columns mapped by rules, then Claude (`tools/imports/`). Per-lane services read by Claude with a keyword cross-check (`nodes/parse_requirements.py`) |
+| Read RFPs: a lane table (origin, destination, tons, max days) plus the shipper's free-text email | Emailed: Claude reads the whole email in one call, the body and every attachment (CSV, Excel, PDF, Word, text), whatever mix of prose and tables (`tools/imports/documents.py`, `create_text_import`); a person confirms the lanes only when Claude is unsure. Uploaded tables: columns mapped by rules, then Claude (`tools/imports/`). Per-lane services read by Claude with a keyword cross-check (`nodes/parse_requirements.py`) |
 | Use the client's transit table; no direct flight on every lane | Uploaded on **Imports**; multi-leg routes found by a deterministic search (`tools/routing/engine.py`, [How route planning works](#how-route-planning-works)) |
 | Route per lane (sequence of airports) | `plan_routes` picks one route per lane; a person approves at **Checkpoint 1** |
 | Which special requirements can and can't be met | Every route records services met and unmet, leg by leg; the quote states both |
-| Ask the pricing team by email; they reply in free text | One request per RFP (`send_pricing_requests`); replies read as a table or by Claude (`parse_pricing_replies`); follow-ups for missing lanes |
+| Ask the pricing team by email; they reply in free text | One request per RFP (`send_pricing_requests`); replies read by Claude: the body and every attachment (PDF, Word, text, CSV, Excel) in one call, with every lane of the RFP (`parse_pricing_replies`); follow-ups for missing lanes |
 | Mock the pricing team's replies | Simulator (`scripts/simulator/`, `pricing/` scenarios) and the **Simulate pricing reply** button |
 | Quote email per lane: route, services met / not met, price per ton | `draft_quote` (Claude), checked against stored lane facts, approved at **Checkpoint 2**, then sent |
 | Send to the customer; on acceptance, set up a kickoff and log the proposal in SQL | Shipper reply classified (`classify_shipper_reply`); proposal, lanes and kickoff saved to Postgres in one transaction (`kickoff_and_persist`); `.ics` invite sent after approval |
@@ -298,6 +298,8 @@ Only Docker is needed for the [quick start](#quick-start); the rest is for local
 | `TRIAGE_MIN_CONFIDENCE` | `0.85`: below it, an LLM answer goes to a person |
 | `EMAIL_POLL_SECONDS` | `30` |
 | `TRACE_LOG_DIR`, `TRACE_LOG_MAX_MB`, `TRACE_LOG_BACKUPS` | `logs/`, `10`, `5` |
+| `MAX_FILE_MB` | `25`: bigger uploads are refused; an email with a bigger attachment is held for review until labelled |
+| `MAX_EMAIL_ATTACHMENTS_MB` | `25`: all attachments of one outbound email together |
 
 Shippers are **not** configured anywhere; they are discovered from mail arriving in `APP_EMAIL`.
 
@@ -528,13 +530,12 @@ To support a domain permanently, add it to `PRESETS` and `DOMAINS` in `config.py
 
 ## Auto mode
 
-Turn it on with the **Auto mode** switch on **Settings**. It is off by default. Auto mode lets the agent skip **three** human reviews, and only when there is no doubt. Everything else works the same with it on or off.
+Turn it on with the **Auto mode** switch on **Settings**. It is off by default. Auto mode lets the agent skip **two** human reviews, and only when there is no doubt. Everything else works the same with it on or off.
 
 **What auto mode skips (only when its condition holds)**
 
 | Step | Skipped when | Otherwise |
 |---|---|---|
-| **Lanes read from text** (an RFP with no table) | Claude could read the lanes, its confidence is at least the threshold (0.85), and every lane is complete and valid | A person checks the lanes in the editable table |
 | **Lane services** (ambiguous wording, or Claude and the keyword rules disagree) | Claude's confidence is at least 0.85. Every service found is used: Claude's required and possible services, plus any the keyword rules found | **Requirement confirmation**, with all of them pre-ticked |
 | **Route plan (Checkpoint 1)** | Every lane has a route that meets all its services and its maximum transit time | Checkpoint 1 waits for approval |
 
@@ -542,11 +543,12 @@ Each skipped review is logged in **Agent orchestration** (e.g. an *auto_approve*
 
 **Always automatic, with or without auto mode**
 - Reading the inbox and labelling each email, when confident.
-- Mapping known columns and validating rows.
+- Reading a shipper's lanes (Claude reads the whole email), when Claude's confidence is at least 0.85, every lane is complete and valid, and nothing was cut off for length. Otherwise a person checks the lanes in the editable table, next to the email.
+- Mapping known columns and validating rows (uploaded files).
 - Reading each lane's services, when Claude and the keyword rules agree with confidence.
 - Finding and ranking routes.
 - Sending the pricing request once the route plan is approved.
-- Reading pricing replies, including tables in attached files and prices in letters.
+- Reading pricing replies (body and every attachment), when Claude's confidence is at least 0.85. Below it, or if Claude can't read the reply, the prices go to **pricing review**.
 - Drafting the quote and checking it against the stored lane facts.
 - Reading the shipper's reply.
 - Saving the accepted proposal.

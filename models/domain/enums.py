@@ -54,6 +54,7 @@ class ReviewReason(StrEnum):
     MAPPING_UNCLEAR = "mapping_unclear"
     LLM_FAILED = "llm_failed"
     UNKNOWN_REFERENCE = "unknown_reference"
+    ATTACHMENT_TOO_LARGE = "attachment_too_large"
 
 
 class ReviewStatus(StrEnum):

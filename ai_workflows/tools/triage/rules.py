@@ -49,30 +49,6 @@ def find_lane_table(attachments: list[AttachmentData]) -> tuple[str, str | None]
     return None
 
 
-def has_price_table(file_name: str, content: bytes) -> bool:
-    """A pricing-reply attachment to read as a price table. Spreadsheets always are (their columns may need a
-    person's mapping); a Word, PDF, or .txt file only if one of its tables has lane-reference and price
-    columns, so a signature PDF or a cover letter is never taken for prices."""
-    name = file_name.lower()
-    if name.endswith((".csv", ".xlsx", ".xlsm", ".xls")):
-        return True
-    if not name.endswith(SPREADSHEET_EXT):
-        return False
-    try:
-        sheets: list[str | None] = list(list_sheets(content, file_name)) or [None]
-        for sheet in sheets:
-            mapped = set(
-                match_headers(
-                    read_sheet(content, file_name, sheet).headers, ImportDataset.PRICING_REPLY
-                ).mapping.values()
-            )
-            if set(REQUIRED_FIELDS[ImportDataset.PRICING_REPLY]) <= mapped:
-                return True
-    except Exception:
-        return False
-    return False
-
-
 def _looks_like_lanes(rows: list[list]) -> bool:
     sample = rows[:10]
     airport_cols = 0

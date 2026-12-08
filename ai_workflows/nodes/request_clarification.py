@@ -1,6 +1,7 @@
 """request_clarification: LLM drafts, a human approves (D7), then the email goes to the shipper."""
 
 from ai_workflows.integrations.email.outbox import send_app_email
+from ai_workflows.integrations.email.templates import sanitize_html, text_to_html
 from ai_workflows.llm.client import structured_call
 from ai_workflows.nodes._common import mark_processed, resuming, wait_for_human
 from ai_workflows.nodes._proposal import shipper_address
@@ -46,6 +47,7 @@ def request_clarification(state: RfpWorkflowState) -> dict:
             "problem": problem,
             "subject": subject,
             "body": text,
+            "body_html": text_to_html(text),
             "classification": state.last_classification,
         }
     decision = wait_for_human(
@@ -83,7 +85,8 @@ def _send_or_skip(state: RfpWorkflowState, decision: dict, payload: dict, *, nod
         OutboundEmail(
             to=address,
             subject=decision.get("subject") or payload["subject"],
-            body=decision.get("body") or payload["body"],
+            body="",
+            html=_approved_html(decision, payload),
             in_reply_to=reply_to,
             references=[reply_to],
         ),
@@ -100,3 +103,12 @@ def _send_or_skip(state: RfpWorkflowState, decision: dict, payload: dict, *, nod
         "pending_shipper_email_id": None,
         "outgoing_message_ids": [*state.outgoing_message_ids, msg.message_id],
     }
+
+
+def _approved_html(decision: dict, payload: dict) -> str:
+    """The approved email body as safe HTML: the editor's HTML, or plain text from older clients."""
+    if decision.get("body_html"):
+        return sanitize_html(decision["body_html"])
+    if decision.get("body"):
+        return text_to_html(decision["body"])
+    return payload.get("body_html") or text_to_html(payload["body"])

@@ -1,7 +1,7 @@
 """send_pricing_followup: a reviewer asked for a follow-up; email pricing the missing lanes only."""
 
 from ai_workflows.integrations.email.outbox import send_app_email
-from ai_workflows.nodes._pricing import lane_csv, lane_rows, lane_table_text, pricing_status
+from ai_workflows.nodes._pricing import lane_csv, lane_rows, pricing_email_html, pricing_status
 from ai_workflows.observability.steps import record_step
 from ai_workflows.persistence.db import session_scope
 from ai_workflows.persistence.repo import need, pricing_request_for
@@ -29,17 +29,18 @@ def send_pricing_followup(state: RfpWorkflowState) -> dict:
     if not rows:
         return {"branch": "check"}
     n = state.pricing_followups + 1
-    body = (
-        f"Hello Pricing team,\n\nFollow-up {n}: we still need a clear price per metric ton (USD) for the "
-        f"lane(s) below. Please reply with the lane reference next to each price.\n\n"
-        + lane_table_text(rows)
-        + "\n\nThank you,\nRFP Response Team"
+    html = pricing_email_html(
+        f"<b>Follow-up {n}:</b> we still need a clear price per metric ton (USD) for the "
+        f"<b>{len(rows)} lane(s)</b> below.",
+        rows,
+        state.rfp_ref,
     )
     msg = send_app_email(
         OutboundEmail(
             to=get_settings().pricing_email,
             subject=f"Follow-up {n}: {len(rows)} lane(s) still need a price",
-            body=body,
+            body="",
+            html=html,
             attachments=[lane_csv(rows, f"{state.rfp_ref}_followup_{n}.csv")],
         ),
         reference=state.rfp_ref,

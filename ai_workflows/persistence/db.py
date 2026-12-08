@@ -41,6 +41,8 @@ ADDED_COLUMNS = [
     ("proposal_lane", "decline_reason", "VARCHAR"),
     ("import_job", "source_text", "TEXT"),
     ("import_job", "extraction", "JSON"),
+    ("email_message", "body_html", "TEXT"),
+    ("proposal", "body_html", "TEXT"),
 ]
 
 

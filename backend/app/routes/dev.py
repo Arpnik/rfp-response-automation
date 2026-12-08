@@ -10,6 +10,7 @@ from ai_workflows.integrations.email.client import EmailSendError, SmtpSender
 from ai_workflows.integrations.email.inbox import process_inbound
 from ai_workflows.nodes._pricing import mock_pricing_reply
 from ai_workflows.persistence.db import session_scope
+from ai_workflows.tools.imports.filenames import safe_file_name
 from backend.app.services import runtime
 from models.api.request.inject_email import InjectEmailRequest
 from models.config.settings import get_settings
@@ -41,7 +42,11 @@ def inject_email(req: InjectEmailRequest) -> dict:
         spam_verdict=req.spam_verdict,
         folder="INBOX",
         attachments=[
-            AttachmentData(file_name=a.file_name, content_type=a.content_type, content=base64.b64decode(a.content_b64))
+            AttachmentData(
+                file_name=safe_file_name(a.file_name, "attachment"),
+                content_type=a.content_type,
+                content=base64.b64decode(a.content_b64),
+            )
             for a in req.attachments
         ],
     )

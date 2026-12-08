@@ -137,6 +137,9 @@ function UploadCard() {
   const nav = useNavigate();
   const [file, setFile] = useState<File | null>(null);
   const [dataset, setDataset] = useState('transit_table');
+  const config = useQuery({ queryKey: ['config'], queryFn: api.config });
+  const maxMb = config.data?.max_file_mb ?? 25;
+  const tooBig = !!file && file.size > maxMb * 1024 * 1024;
   const m = useMutation({
     mutationFn: () => api.upload(file!, dataset, null, reviewer),
     onSuccess: (job) => {
@@ -157,7 +160,7 @@ function UploadCard() {
         </Field>
         <Field
           label="File"
-          hint="A table as CSV, Excel, Word (.docx), PDF, or delimited .txt. With several sheets or tables you'll pick one next. For RFP lanes, a file with no table (e.g. a letter) is read by Claude and you confirm the lanes."
+          hint={`A table as CSV, Excel, Word (.docx), PDF, or delimited .txt, up to ${maxMb} MB. With several sheets or tables you'll pick one next. For RFP lanes, a file with no table (e.g. a letter) is read by Claude and you confirm the lanes.`}
         >
           <input
             type="file"
@@ -166,8 +169,14 @@ function UploadCard() {
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
           />
         </Field>
+        {tooBig && (
+          <p role="alert" className="text-xs font-medium text-red-600">
+            This file is {(file.size / 1024 / 1024).toFixed(1)} MB; the limit is {maxMb} MB. Choose a smaller
+            file.
+          </p>
+        )}
         <ErrorBox error={m.error} />
-        <Button variant="primary" disabled={!file} busy={m.isPending} onClick={() => m.mutate()}>
+        <Button variant="primary" disabled={!file || tooBig} busy={m.isPending} onClick={() => m.mutate()}>
           Upload
         </Button>
       </div>
@@ -191,14 +200,18 @@ function ImportDetail({ id }: { id: number }) {
       {j.status === 'needs_mapping_review' && j.source_text != null && (
         <HumanActionBanner
           title={
-            j.extraction?.cannot_parse
-              ? 'Claude could not read the lanes: enter them'
-              : 'Check the lanes Claude read'
+            j.extraction?.merged
+              ? 'Lanes found outside the table: check them'
+              : j.extraction?.cannot_parse
+                ? 'Claude could not read the lanes: enter them'
+                : 'Check the lanes Claude read'
           }
         >
-          {j.extraction?.cannot_parse
-            ? "This file has no table and Claude couldn't find lanes in its text. Enter them from the text below, or reject the file."
-            : 'This file has no table, so Claude read the lanes from its text. Compare them with the text, fix or fill in anything missing, then confirm.'}
+          {j.extraction?.merged
+            ? `The table has ${j.extraction.table_lanes ?? 0} lane(s), and the email or attachment text names ${j.extraction.extra_lanes ?? 0} more (marked "from text"). Compare them with the text, fix or fill in anything missing, then confirm all of them.`
+            : j.extraction?.cannot_parse
+              ? "This file has no table and Claude couldn't find lanes in its text. Enter them from the text below, or reject the file."
+              : 'This file has no table, so Claude read the lanes from its text. Compare them with the text, fix or fill in anything missing, then confirm.'}
         </HumanActionBanner>
       )}
       {j.status === 'needs_mapping_review' && j.source_text == null && (
@@ -337,7 +350,7 @@ function TextLanes({ job }: { job: ImportJob }) {
           <div className="overflow-x-auto rounded-md border border-slate-300">
             <table className="w-full table-fixed border-collapse text-left text-xs">
               <colgroup>
-                <col className="w-8" />
+                <col className="w-12" />
                 <col className="w-[60px]" />
                 <col className="w-[60px]" />
                 <col className="w-[64px]" />
@@ -365,7 +378,17 @@ function TextLanes({ job }: { job: ImportJob }) {
               <tbody>
                 {rows.map((r, i) => (
                   <tr key={i} className="border-b border-slate-200 last:border-b-0 even:bg-slate-50/60">
-                    <td className="px-2 py-1 text-center align-top text-slate-400">{i + 1}</td>
+                    <td className="px-2 py-1 text-center align-top text-slate-400">
+                      {i + 1}
+                      {x?.lane_sources?.[i] === 'text' && (
+                        <span
+                          title="Not in the table: read from the email or attachment text"
+                          className="mt-0.5 block rounded bg-violet-100 px-0.5 text-[9px] leading-tight font-medium text-violet-700"
+                        >
+                          from text
+                        </span>
+                      )}
+                    </td>
                     {LANE_COLUMNS.map((c) => {
                       const missing = blank(r[c.field]) && c.field !== 'requirements_text';
                       const numeric = c.field === 'tons' || c.field === 'max_transit_days';

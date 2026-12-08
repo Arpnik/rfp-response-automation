@@ -4,6 +4,16 @@ import re
 
 from sqlmodel import Session
 
+from ai_workflows.integrations.email.templates import (
+    LANE_TABLE_MARKER,
+    html_to_text,
+    looks_like_html,
+    number,
+    route_text,
+    services_text,
+    table_html,
+    text_to_html,
+)
 from ai_workflows.persistence.repo import approved_address, current_price, lanes_for, selected_route
 from models.db.tables import Rfp, Shipper
 from models.domain.enums import LaneStatus, Service, ShipperStatus
@@ -60,36 +70,71 @@ def shipper_address(s: Session, rfp: Rfp) -> tuple[str | None, Shipper | None]:
     return approved_address(s, shipper.id, prefer=rfp.sender_address), shipper
 
 
-def fallback_quote(proposal_ref: str, contact: str | None, facts: list[dict]) -> tuple[str, str]:
-    """Deterministic draft used when the LLM fails, so the reviewer always has something to edit."""
-    lines = [
-        f"Dear {contact or 'Customer'},",
-        "",
-        f"Thank you for your request. Proposal reference: {proposal_ref}",
-        "",
-    ]
+QUOTE_COLUMNS = [
+    "Lane reference",
+    "Origin → Destination",
+    "Route",
+    "Transit (days)",
+    "Tons",
+    "Services included",
+    "Not available",
+    "Price / ton",
+    "Lane total",
+]
+
+
+def quote_table_html(facts: list[dict]) -> str:
+    """Every lane of the proposal as one table row, from the stored facts; declined lanes say why."""
+    rows: list[list[str]] = []
+    totals: dict[str, float] = {}
     for f in facts:
+        lane = f"{f['origin']} → {f['destination']}"
         if not f["quoted"]:
-            lines.append(
-                f"{f['lane_reference']} {f['origin']} → {f['destination']}: we cannot serve this lane "
-                f"({f['reason_not_served']})."
-            )
+            rows.append([f["lane_reference"], lane, f"Not served: {f['reason_not_served']}"])
             continue
-        lines.append(f"{f['lane_reference']} {f['origin']} → {f['destination']}")
-        lines.append(f"  Route: {f['route']} ({f['transit_days']} days)")
-        lines.append(f"  Services fulfilled: {', '.join(f['services_fulfilled']) or 'none requested'}")
-        if f["services_not_fulfilled"]:
-            lines.append(f"  Services NOT available: {', '.join(f['services_not_fulfilled'])}")
-        lines.append(f"  Price: {f['price_per_ton']} {f['currency']} per ton")
-    lines += [
-        "",
+        cur = f.get("currency") or "USD"
+        fulfilled = [x for x in f.get("services_fulfilled") or [] if x != "STANDARD_GENERAL_CARGO"]
+        if f.get("total_price"):
+            totals[cur] = totals.get(cur, 0) + f["total_price"]
+        rows.append(
+            [
+                f["lane_reference"],
+                lane,
+                route_text(f.get("route")),
+                str(f.get("transit_days") or ""),
+                number(f.get("tons"), 1),
+                services_text(fulfilled) if fulfilled else "General cargo",
+                services_text(f.get("services_not_fulfilled")),
+                f"{number(f.get('price_per_ton'), 2)}\u00a0{cur}" if f.get("price_per_ton") is not None else "—",
+                f"{number(f.get('total_price'), 2)}\u00a0{cur}" if f.get("total_price") else "—",
+            ]
+        )
+    footer = ["Total for quoted lanes", "; ".join(f"{number(v, 2)} {c}" for c, v in totals.items())] if totals else None
+    return table_html(QUOTE_COLUMNS, rows, footer)
+
+
+def quote_html(text: str, facts: list[dict]) -> str:
+    """The drafted quote as HTML: the LLM's text with the lane table where it put the marker (or after the
+    opening paragraphs if it left the marker out)."""
+    table = quote_table_html(facts)
+    if LANE_TABLE_MARKER in text:
+        before, _, after = text.partition(LANE_TABLE_MARKER)
+        return text_to_html(before) + table + text_to_html(after.replace(LANE_TABLE_MARKER, ""))
+    paras = text_to_html(text).split("</p>")
+    head, tail = paras[:2], paras[2:]
+    return "</p>".join(head) + ("</p>" if tail else "") + table + "</p>".join(tail)
+
+
+def fallback_quote(proposal_ref: str, contact: str | None, facts: list[dict]) -> tuple[str, str]:
+    """Deterministic draft (HTML) used when the LLM fails, so the reviewer always has something to edit."""
+    text = (
+        f"Dear {contact or 'Customer'},\n\n"
+        f"Thank you for your request. Please find our proposal {proposal_ref} below.\n\n"
+        f"{LANE_TABLE_MARKER}\n\n"
         "Please reply to this email, keeping the proposal reference in the subject, and state ACCEPT or "
-        "REJECT. A short reason is welcome but optional.",
-        "",
-        "Kind regards,",
-        "RFP Response Team",
-    ]
-    return f"Proposal {proposal_ref} for your air freight request", "\n".join(lines)
+        "REJECT. A short reason is welcome but optional.\n\nKind regards,\nRFP Response Team"
+    )
+    return f"Proposal {proposal_ref} for your air freight request", quote_html(text, facts)
 
 
 # Whole-word patterns that show a service is mentioned, whatever the wording ("DG", "hazmat", "cold chain").
@@ -112,7 +157,10 @@ def _price_forms(price: float) -> list[str]:
 
 def quote_fact_problems(body: str, facts: list[dict]) -> list[str]:
     """Where the drafted quote doesn't state the stored facts: each lane's reference, route (airports in
-    order), price, and unmet services. Shown at Checkpoint 2 as a warning; it never blocks approval."""
+    order), price, and unmet services. Shown at Checkpoint 2 as a warning; it never blocks approval.
+    The body may be the HTML quote: its table is read one row per line."""
+    if looks_like_html(body):
+        body = html_to_text(body)
     refs = [f["lane_reference"] for f in facts if f.get("lane_reference")]
     starts = {r: m.start() for r in refs if (m := re.search(re.escape(r), body, re.I))}
     problems: list[str] = []

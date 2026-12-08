@@ -35,7 +35,7 @@ from models.db.tables import (
     RouteRow,
     Shipper,
 )
-from models.domain.enums import ImportDataset, ProposalStatus
+from models.domain.enums import ImportDataset, ProposalStatus, RfpStatus
 from models.imports.rows import CANONICAL_FIELDS
 
 
@@ -45,6 +45,14 @@ def import_job_view(job: ImportJob, **extra) -> ImportJobResponse:
         canonical_fields=CANONICAL_FIELDS[ImportDataset(job.dataset)],
         **extra,
     )
+
+
+ENDED = (RfpStatus.CLOSED, RfpStatus.REJECTED)
+
+
+def waiting_on(rfp: Rfp) -> str | None:
+    """Nobody is waited on once an RFP is closed or rejected, whatever the last paused step left behind."""
+    return None if rfp.status in ENDED else rfp.waiting_on
 
 
 def rfp_view(s: Session, rfp: Rfp) -> RfpResponse:
@@ -57,8 +65,8 @@ def rfp_view(s: Session, rfp: Rfp) -> RfpResponse:
         sender_name=rfp.sender_name,
         subject=rfp.subject,
         status=rfp.status,
-        waiting_on=rfp.waiting_on,
-        current_checkpoint=rfp.current_checkpoint,
+        waiting_on=waiting_on(rfp),
+        current_checkpoint=None if rfp.status in ENDED else rfp.current_checkpoint,
         received_at=aware(rfp.received_at),
         lane_count=len(lanes_for(s, rfp.id)),
         shipper_id=rfp.shipper_id,

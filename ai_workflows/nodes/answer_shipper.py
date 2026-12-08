@@ -1,5 +1,6 @@
 """answer_shipper: the agent drafts an answer, a human edits and approves it, then it is sent."""
 
+from ai_workflows.integrations.email.templates import text_to_html
 from ai_workflows.llm.client import structured_call
 from ai_workflows.nodes._common import resuming, wait_for_human
 from ai_workflows.nodes._proposal import lane_facts
@@ -42,6 +43,7 @@ def answer_shipper(state: RfpWorkflowState) -> dict:
             "shipper_reply": body,
             "subject": subject,
             "body": text,
+            "body_html": text_to_html(text),
         }
     decision = wait_for_human(
         state,

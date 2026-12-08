@@ -7,7 +7,8 @@ import math
 
 from sqlmodel import Session
 
-from ai_workflows.persistence.repo import active_lanes, current_price, selected_route
+from ai_workflows.integrations.email.templates import number, route_text, service_label, table_html
+from ai_workflows.persistence.repo import active_lanes, current_price, lanes_for, selected_route
 from models.db.tables import Lane
 from models.domain.email import AttachmentData
 from models.domain.enums import LaneStatus
@@ -80,6 +81,64 @@ def lane_table_text(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+PRICING_COLUMNS = [
+    "Lane reference",
+    "Origin",
+    "Destination",
+    "Route",
+    "Tons",
+    "Services required",
+    "Not available",
+    "Transit (days)",
+    "Max transit (days)",
+    "Price / ton (USD)",
+]
+
+
+def lane_table_html(rows: list[dict]) -> str:
+    """The lanes as an HTML table for the pricing team; the price column is left blank for them."""
+
+    def services(value: str) -> str:
+        return ", ".join(service_label(x) for x in value.split("; ") if x) or "—"
+
+    return table_html(
+        PRICING_COLUMNS,
+        [
+            [
+                r["lane_reference"],
+                r["origin"],
+                r["destination"],
+                route_text(r["route"]),
+                number(r["tons"], 1),
+                services(r["services_required"]),
+                services(r["services_unmet"]) if r["services_unmet"] else "—",
+                str(r["total_transit_days"]),
+                str(r["max_transit_days"] or ""),
+                "",
+            ]
+            for r in rows
+        ],
+    )
+
+
+def pricing_email_html(intro: str, rows: list[dict], rfp_ref: str, *, ask_csv: bool = True) -> str:
+    """The pricing email: an intro paragraph, the lane table, and how to reply."""
+    tips = [
+        "Partial replies are fine: send prices for some lanes now and the rest later.",
+        "Keep the lane reference next to each price.",
+        f"Reply to this email, or if you write a new email, keep the reference {rfp_ref} in its subject.",
+    ]
+    if ask_csv:
+        tips.append("Or fill in the <b>price_per_ton</b> column of the attached CSV and send it back.")
+    return (
+        f"<p>Hello Pricing team,</p><p>{intro}</p>"
+        + lane_table_html(rows)
+        + "<p><b>How to reply</b></p><ul>"
+        + "".join(f"<li>{t}</li>" for t in tips)
+        + "</ul><p>Thank you,<br>RFP Response Team</p>"
+    )
+
+
 def lane_csv(rows: list[dict], name: str) -> AttachmentData:
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=CSV_COLUMNS)
@@ -100,6 +159,47 @@ def pricing_status(s: Session, rfp_id: int) -> tuple[list[Lane], list[Lane], lis
         else:
             priced.append(ln)
     return priced, missing, unclear
+
+
+def pricing_lane_table(s: Session, rfp_id: int) -> list[dict]:
+    """Every lane of the RFP, as the LLM sees it when it reads a pricing reply: the same facts as the
+    request's table, plus whether the lane already has a price (a reply may revise it). Lanes that were not
+    sent for pricing (declined, or with no feasible route) are listed too, marked "not_priced", so a price
+    the reply gives for them is never matched to a neighbouring lane by mistake."""
+    priced, missing, unclear = pricing_status(s, rfp_id)
+    state = {ln.id: "priced" for ln in priced} | {ln.id: "missing" for ln in missing}
+    state |= {ln.id: "unclear" for ln in unclear}
+    lanes = lanes_for(s, rfp_id)
+    out = []
+    for ln, row in zip(lanes, lane_rows(s, lanes), strict=True):
+        status = state.get(ln.id, "not_priced")
+        p = current_price(s, ln.id) if status == "priced" else None
+        out.append(
+            {
+                "lane_reference": ln.lane_ref,
+                "origin": ln.origin,
+                "destination": ln.destination,
+                "route": route_text(row["route"]) if row["route"] else None,
+                "tons": ln.tons,
+                "services_required": [service_label(x) for x in ln.parsed_requirements],
+                "services_not_available": [service_label(x) for x in row["services_unmet"].split("; ") if x],
+                "total_transit_days": row["total_transit_days"] if row["route"] else None,
+                "max_transit_days": ln.max_transit_days,
+                "price_status": status,
+                "not_priced_reason": None if status != "not_priced" else _not_priced_reason(ln),
+                "current_price_per_ton": p.price_per_ton if p else None,
+                "currency": p.currency if p else None,
+            }
+        )
+    return out
+
+
+def _not_priced_reason(ln: Lane) -> str:
+    if ln.status == LaneStatus.DECLINED:
+        return f"declined: {ln.decline_reason}" if ln.decline_reason else "declined"
+    if ln.status == LaneStatus.INFEASIBLE:
+        return "no feasible route"
+    return f"not sent for pricing (status {ln.status})"
 
 
 # ---------- mock pricing team (dev / demo) ----------
