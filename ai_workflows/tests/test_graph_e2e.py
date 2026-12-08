@@ -815,7 +815,7 @@ def test_pricing_reply_prompt_has_the_full_lane_table_and_is_traced(world, monke
 
     _name, kw = next(t for t in traced if t[0] == "parse_pricing_replies.llm_extract")
     assert kw["input"] == {"system": call["system"], "user": user}
-    assert kw["metadata"]["prompt_version"] == "pricing_reply@v6"
+    assert kw["metadata"]["prompt_version"] == "pricing_reply@v7"
     assert kw["output"]["lanes"][0]["lane_reference"] == lanes[0].lane_ref
 
 

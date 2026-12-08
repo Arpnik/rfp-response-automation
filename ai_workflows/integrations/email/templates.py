@@ -153,11 +153,15 @@ def email_document(body_html: str, reference: str) -> str:
 # ---------- plain-text copy ----------
 
 
+_QUOTE_IN, _QUOTE_OUT = "\x00quote-start\x00", "\x00quote-end\x00"
+
+
 class _TextBuilder(HTMLParser):
     """HTML to readable text. Tables become one ' | '-separated line per row, so each lane's facts stay
     on its own line (the quote fact check and pricing-reply quoting rely on that)."""
 
-    BLOCK: ClassVar[set[str]] = {"p", "div", "h2", "h3", "ul", "ol", "table", "hr"}
+    BLOCK: ClassVar[set[str]] = {"p", "div", "h1", "h2", "h3", "h4", "ul", "ol", "table", "hr"}
+    SKIP: ClassVar[set[str]] = {"style", "script", "head", "title"}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -165,11 +169,20 @@ class _TextBuilder(HTMLParser):
         self.row: list[str] | None = None
         self.cell: list[str] | None = None
         self.href: str | None = None
+        self.link_text: list[str] = []
+        self.skip = 0  # inside <style>/<script>/<head>: not text
 
     def _emit(self, text: str) -> None:
+        if self.href:
+            self.link_text.append(text)
         (self.cell if self.cell is not None else self.out).append(text)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.SKIP:
+            self.skip += 1
+            return
+        if tag == "blockquote":
+            self.out.append(f"\n{_QUOTE_IN}\n")
         if tag in self.BLOCK:
             self.out.append("\n\n")
         if tag == "hr":
@@ -183,21 +196,28 @@ class _TextBuilder(HTMLParser):
         elif tag in ("td", "th"):
             self.cell = []
         elif tag == "a":
-            self.href = dict(attrs).get("href")
+            self.href, self.link_text = dict(attrs).get("href"), []
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("td", "th") and self.cell is not None and self.row is not None:
+        if tag in self.SKIP:
+            self.skip = max(0, self.skip - 1)
+        elif tag == "blockquote":
+            self.out.append(f"\n{_QUOTE_OUT}\n")
+        elif tag in ("td", "th") and self.cell is not None and self.row is not None:
             self.row.append(" ".join("".join(self.cell).split()))
             self.cell = None
         elif tag == "tr" and self.row is not None:
             self.out.append(" | ".join(self.row) + "\n")
             self.row = None
         elif tag == "a" and self.href:
-            if self.href.startswith(("http", "mailto")):
-                self._emit(f" ({self.href.removeprefix('mailto:')})")
+            href, shown = self.href, "".join(self.link_text).strip()
             self.href = None
+            if href.startswith(("http", "mailto")) and shown != href.removeprefix("mailto:"):
+                self._emit(f" ({href.removeprefix('mailto:')})")
 
     def handle_data(self, data: str) -> None:
+        if self.skip:
+            return
         if self.row is not None and self.cell is None:
             return  # whitespace between cells
         self._emit(re.sub(r"\s+", " ", data) if self.cell is None else data)
@@ -207,6 +227,15 @@ def html_to_text(markup: str) -> str:
     b = _TextBuilder()
     b.feed(markup or "")
     b.close()
-    text = "".join(b.out)
-    text = "\n".join(line.strip() for line in text.splitlines())
+    lines: list[str] = []
+    depth = 0
+    for line in "".join(b.out).splitlines():
+        line = line.strip()
+        if line in (_QUOTE_IN, _QUOTE_OUT):
+            depth = max(0, depth + (1 if line == _QUOTE_IN else -1))
+            continue
+        line = ("> " * depth + line).rstrip() if depth else line
+        if line.replace(">", "").strip() or (lines and lines[-1].replace(">", "").strip()):
+            lines.append(line)  # one empty (or empty quoted) line at most in a row
+    text = "\n".join(lines)
     return re.sub(r"\n{3,}", "\n\n", text).strip()

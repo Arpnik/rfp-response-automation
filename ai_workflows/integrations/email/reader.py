@@ -11,6 +11,7 @@ from typing import Protocol
 
 from ai_workflows.integrations.email import config as cfg
 from ai_workflows.integrations.email.config import MailServer, mail_server
+from ai_workflows.integrations.email.templates import html_to_text
 from ai_workflows.tools.imports.filenames import safe_file_name
 from models.domain.email import AttachmentData, InboundEmail
 
@@ -40,15 +41,19 @@ def parse_auth_results(header_value: str | None) -> dict[str, str]:
     return out
 
 
+_TABLE_RE = re.compile(r"<table\b", re.I)
+
+
 def _body_text(msg: EmailMessage) -> str:
-    part = msg.get_body(preferencelist=("plain", "html"))
-    if part is None:
-        return ""
-    text = part.get_content()
-    if part.get_content_type() == "text/html":
-        text = re.sub(r"<br\s*/?>|</p>", "\n", text, flags=re.I)
-        text = re.sub(r"<[^>]+>", "", text)
-    return text.strip()
+    """The body as text. The plain-text part is the author's own wording, so it is preferred, except
+    when the HTML part holds a table: mail clients flatten a table's plain-text copy into one run of
+    words wrapped at ~76 characters, so cells can't be told apart. Then the HTML is read instead, one
+    ' | '-separated line per table row (the same form as attachment tables)."""
+    plain, html_part = msg.get_body(preferencelist=("plain",)), msg.get_body(preferencelist=("html",))
+    markup = str(html_part.get_content()) if html_part is not None else ""
+    if markup and (plain is None or _TABLE_RE.search(markup)):
+        return html_to_text(markup)
+    return str(plain.get_content()).strip() if plain is not None else ""
 
 
 def parse_message(raw: bytes, folder: str = cfg.INBOX_FOLDER, *, in_spam: bool = False) -> InboundEmail:
