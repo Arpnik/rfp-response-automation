@@ -9,7 +9,7 @@ from ai_workflows.nodes._common import HUMAN_ACTION
 from ai_workflows.nodes._pricing import pricing_status
 from ai_workflows.persistence.repo import aware, lanes_for, pending_checkpoints, proposal_for
 from backend.app.services import runtime
-from backend.app.services.views import days_waiting
+from backend.app.services.views import days_waiting, waiting_on
 from models.api.response.rfp_progress import EndView, RfpProgressResponse
 from models.db.tables import AgentStepRow, Checkpoint, KickoffMeeting, Proposal, Rfp, Shipper
 from models.domain.enums import CheckpointStatus, LaneStatus, ProposalStatus
@@ -146,7 +146,7 @@ def rfp_progress(s: Session, rfp: Rfp) -> RfpProgressResponse:
         ProgressInput(
             rfp_ref=rfp.rfp_ref,
             rfp_status=rfp.status,
-            waiting_on=rfp.waiting_on,
+            waiting_on=waiting_on(rfp),
             graph=graph,
             steps=steps,
             pending=pending,

@@ -17,7 +17,9 @@ const HUMAN_ACTION: Record<string, string> = {
 };
 
 /** Who the RFP is waiting on, phrased as the next action. */
-export function WaitingOn({ rfp }: { rfp: Pick<Rfp, 'waiting_on' | 'current_checkpoint'> }) {
+export function WaitingOn({ rfp }: { rfp: Pick<Rfp, 'status' | 'waiting_on' | 'current_checkpoint'> }) {
+  if (rfp.status === 'closed' || rfp.status === 'rejected')
+    return <span className="text-xs text-slate-400">—</span>;
   switch (rfp.waiting_on) {
     case 'human':
       return (
